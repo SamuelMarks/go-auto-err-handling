@@ -367,6 +367,7 @@ func fail() error { return nil }
 func main() {
 	// Case 1: Expression statement with ignore
 	fail() // auto-err:ignore
+	fail() // go-auto-err-handling:ignore
 
 	// Case 2: Assignment with ignore
 	_ = fail() // auto-err:ignore

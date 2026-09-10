@@ -1,4 +1,5 @@
 .vscode
 .idea
 build
-auto-err
+/go-auto-err-handling
+/auto-err

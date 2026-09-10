@@ -115,9 +115,17 @@ graph TD
 
 **Prerequisites**: Go 1.22 or higher.
 
+> **Note**: While upstream PR [#86](https://github.com/dave/dst/pull/86) on `dave/dst` is pending, this module uses a `replace` directive in `go.mod` to target the fork containing the required fixes. Because the Go toolchain disallows `go install <pkg>@version` on modules declaring `replace` directives, install from a local clone where `replace` directives are respected:
+
 ```bash
-go install github.com/SamuelMarks/go-auto-err-handling@latest
+git clone https://github.com/SamuelMarks/go-auto-err-handling.git
+cd go-auto-err-handling
+go install ./cmd/go-auto-err-handling
 ```
+
+This installs the canonical `go-auto-err-handling` binary directly into your `$GOBIN` (or `$GOPATH/bin`). Alternatively, running `go install .` from the repository root also installs `go-auto-err-handling`.
+
+Once [dave/dst#86](https://github.com/dave/dst/pull/86) is merged upstream and the `replace` directive is removed, direct installation via `go install github.com/SamuelMarks/go-auto-err-handling/cmd/go-auto-err-handling@latest` will be supported.
 
 ## 🛠 Usage
 
@@ -143,13 +151,13 @@ The tool operates with diff-like logic. By default, it runs in **Dry Run** mode 
 **Preview changes (Dry Run):**
 
 ```bash
-auto-err --local-nonexisting-err --dry-run ./...
+go-auto-err-handling --local-nonexisting-err --dry-run ./...
 ```
 
 **Apply changes recursively with custom template:**
 
 ```bash
-auto-err \
+go-auto-err-handling \
   --local-nonexisting-err \
   --error-template '{return-zero}, fmt.Errorf("failed in {func_name}: %w", err)' \
   ./pkg/...
@@ -158,7 +166,7 @@ auto-err \
 **Verify codebase in CI (Exit 1 if errors found):**
 
 ```bash
-auto-err --check ./...
+go-auto-err-handling --check ./...
 ```
 
 ## ⚙️ Configuration

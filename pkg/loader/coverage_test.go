@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -227,5 +228,140 @@ func TestShouldRetryRecursive_EmptyDirUsesCwd(t *testing.T) {
 	}
 	if got := shouldRetryRecursive(pkgs, []string{"."}, ""); !got {
 		t.Fatal("expected retry when dir is empty and go.mod exists in cwd")
+	}
+}
+
+func TestParseGoVersion(t *testing.T) {
+	tests := []struct {
+		input     string
+		wantVer   goVersion
+		wantValid bool
+	}{
+		{"go1.27.1", goVersion{1, 27}, true},
+		{"go1.26", goVersion{1, 26}, true},
+		{"devel go1.27-567abc", goVersion{1, 27}, true},
+		{"invalid", goVersion{}, false},
+		{"goabc", goVersion{}, false},
+		{"go1", goVersion{}, false},
+	}
+
+	for _, tt := range tests {
+		got, ok := parseGoVersion(tt.input)
+		if ok != tt.wantValid || got != tt.wantVer {
+			t.Fatalf("parseGoVersion(%q) = (%v, %v), want (%v, %v)", tt.input, got, ok, tt.wantVer, tt.wantValid)
+		}
+	}
+}
+
+func TestGetToolchainVersion(t *testing.T) {
+	ver, err := getToolchainVersion()
+	if err != nil {
+		t.Fatalf("getToolchainVersion() failed: %v", err)
+	}
+	if ver == "" {
+		t.Fatal("expected non-empty toolchain version")
+	}
+
+	origExec := execCommand
+	defer func() { execCommand = origExec }()
+	execCommand = func(_ string, _ ...string) *exec.Cmd {
+		return exec.Command("nonexistent-cmd-for-auto-err-test")
+	}
+
+	if _, err := getToolchainVersion(); err == nil {
+		t.Fatal("expected error from failed execCommand")
+	}
+}
+
+func TestCheckToolchainCompatibility(t *testing.T) {
+	origToolchain := toolchainVersionFn
+	origRuntime := runtimeVersionFn
+	defer func() {
+		toolchainVersionFn = origToolchain
+		runtimeVersionFn = origRuntime
+	}()
+
+	// Case 1: Newer minor version -> mismatch error
+	toolchainVersionFn = func() (string, error) { return "go1.28.0", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err == nil || !strings.Contains(err.Error(), "toolchain version mismatch") {
+		t.Fatalf("expected mismatch error for newer minor, got %v", err)
+	}
+
+	// Case 2: Newer major version -> mismatch error
+	toolchainVersionFn = func() (string, error) { return "go2.0.0", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err == nil || !strings.Contains(err.Error(), "toolchain version mismatch") {
+		t.Fatalf("expected mismatch error for newer major, got %v", err)
+	}
+
+	// Case 3: Same version -> nil
+	toolchainVersionFn = func() (string, error) { return "go1.27.1", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err != nil {
+		t.Fatalf("expected nil for same minor version, got %v", err)
+	}
+
+	// Case 4: Older version -> nil
+	toolchainVersionFn = func() (string, error) { return "go1.26.0", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err != nil {
+		t.Fatalf("expected nil for older toolchain, got %v", err)
+	}
+
+	// Case 5: Toolchain error -> nil (gracefully ignored)
+	toolchainVersionFn = func() (string, error) { return "", fmt.Errorf("cmd failed") }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err != nil {
+		t.Fatalf("expected nil when toolchain command fails, got %v", err)
+	}
+
+	// Case 6: Unparseable toolchain -> nil
+	toolchainVersionFn = func() (string, error) { return "custom-build", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+	if err := checkToolchainCompatibility(); err != nil {
+		t.Fatalf("expected nil when toolchain unparseable, got %v", err)
+	}
+
+	// Case 7: Unparseable runtime -> nil
+	toolchainVersionFn = func() (string, error) { return "go1.27.0", nil }
+	runtimeVersionFn = func() string { return "custom-runtime" }
+	if err := checkToolchainCompatibility(); err != nil {
+		t.Fatalf("expected nil when runtime unparseable, got %v", err)
+	}
+}
+
+func TestLoadPackagesWithOptions_ToolchainMismatch(t *testing.T) {
+	origToolchain := toolchainVersionFn
+	origRuntime := runtimeVersionFn
+	defer func() {
+		toolchainVersionFn = origToolchain
+		runtimeVersionFn = origRuntime
+	}()
+
+	toolchainVersionFn = func() (string, error) { return "go1.28.0", nil }
+	runtimeVersionFn = func() string { return "go1.27.0" }
+
+	if _, err := LoadPackagesWithOptions(LoadOptions{Patterns: []string{"."}}); err == nil || !strings.Contains(err.Error(), "toolchain version mismatch") {
+		t.Fatalf("expected toolchain mismatch error, got %v", err)
+	}
+}
+
+func TestLoadPackagesWithOptions_MkdirAllError(t *testing.T) {
+	origCacheDir := cacheDirFn
+	defer func() { cacheDirFn = origCacheDir }()
+
+	// Point cacheDir to a path inside /dev/null which cannot be created as a directory
+	cacheDirFn = func() string { return "/dev/null/impossible_dir" }
+
+	if _, err := LoadPackagesWithOptions(LoadOptions{Patterns: []string{"."}}); err == nil || !strings.Contains(err.Error(), "failed to create cache directory") {
+		t.Fatalf("expected cache directory creation error, got %v", err)
+	}
+}
+
+func TestDefaultCacheDir(t *testing.T) {
+	d := defaultCacheDir()
+	if !strings.HasSuffix(d, "go-auto-err-handling-gocache") {
+		t.Fatalf("unexpected default cache dir: %s", d)
 	}
 }

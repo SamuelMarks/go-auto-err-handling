@@ -72,8 +72,8 @@ type DetectOptions struct {
 // embedded in control structures, ignored in global variable initializers,
 // hidden within method chains (`foo().bar()`), or embedded in composite literals.
 //
-// It respects the "// auto-err:ignore" directive. If this text appears in comments
-// associated with the statement, the injection point is skipped.
+// It respects the "// go-auto-err-handling:ignore" (or legacy "// auto-err:ignore") directive.
+// If this text appears in comments associated with the statement, the injection point is skipped.
 //
 // pkgs: The list of packages to analyze.
 // flt: The filter rules to exclude specific files or symbols.
@@ -506,11 +506,11 @@ func shouldIncludePos(pkg *packages.Package, file *ast.File, pos token.Pos, call
 		}
 	}
 
-	// 2. Check Directives (// auto-err:ignore)
+	// 2. Check Directives (// go-auto-err-handling:ignore or // auto-err:ignore)
 	// Stmt might be nil for global vars logic
 	if stmt != nil && hasIgnoreDirective(stmt, cmap) {
 		if debug {
-			logDebugPos(pkg, pos, "Skipped by directive 'auto-err:ignore'")
+			logDebugPos(pkg, pos, "Skipped by directive 'go-auto-err-handling:ignore'")
 		}
 		return false
 	}
@@ -518,7 +518,8 @@ func shouldIncludePos(pkg *packages.Package, file *ast.File, pos token.Pos, call
 	return true
 }
 
-// hasIgnoreDirective checks if the AST node has an associated comment containing "auto-err:ignore".
+// hasIgnoreDirective checks if the AST node has an associated comment containing
+// "go-auto-err-handling:ignore" or "auto-err:ignore".
 //
 // node: The AST node to check (typically the statement).
 // cmap: The comment map for the file.
@@ -534,7 +535,7 @@ func hasIgnoreDirective(node ast.Node, cmap ast.CommentMap) bool {
 	}
 	for _, cg := range comments {
 		for _, c := range cg.List {
-			if strings.Contains(c.Text, "auto-err:ignore") {
+			if strings.Contains(c.Text, "go-auto-err-handling:ignore") || strings.Contains(c.Text, "auto-err:ignore") {
 				return true
 			}
 		}
