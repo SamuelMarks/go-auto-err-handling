@@ -14,6 +14,22 @@ import (
 // packagesLoad is a test hook for stubbing packages.Load.
 var packagesLoad = packages.Load
 
+// LoadOptions configures package loading with build tags, module flags, and test inclusion options.
+type LoadOptions struct {
+	// Patterns defines package patterns to load (e.g. ".", "./...").
+	Patterns []string
+	// Dir specifies the working directory. If empty, defaults to current working directory.
+	Dir string
+	// Recursive forces expansion of "." to "./...".
+	Recursive bool
+	// Tags contains custom build tags to apply during package loading.
+	Tags []string
+	// Mod specifies the module download mode ("readonly" or "vendor").
+	Mod string
+	// IgnoreTests determines whether test files (*_test.go) are excluded from loading.
+	IgnoreTests bool
+}
+
 // LoadPackages loads Go packages matching the provided patterns from the specified directory.
 // It uses a configuration that ensures AST syntax trees, type information, and type-checked objects are loaded.
 //
@@ -30,6 +46,19 @@ var packagesLoad = packages.Load
 //
 // Returns a slice of loaded packages or an error if the loader tool itself fails.
 func LoadPackages(patterns []string, dir string, recursive bool) ([]*packages.Package, error) {
+	return LoadPackagesWithOptions(LoadOptions{
+		Patterns:  patterns,
+		Dir:       dir,
+		Recursive: recursive,
+	})
+}
+
+// LoadPackagesWithOptions loads Go packages using the provided LoadOptions.
+//
+// opts: The configuration options including patterns, tags, mod mode, and test inclusion.
+//
+// Returns a slice of loaded packages or an error if loading fails.
+func LoadPackagesWithOptions(opts LoadOptions) ([]*packages.Package, error) {
 	// Mode determines what information is loaded.
 	// We need Name, Files, and Imports for basic structure.
 	// We need Types and TypesInfo for type checking (essential for identifying error interfaces).
@@ -37,6 +66,7 @@ func LoadPackages(patterns []string, dir string, recursive bool) ([]*packages.Pa
 	mode := packages.NeedName |
 		packages.NeedFiles |
 		packages.NeedImports |
+		packages.NeedDeps |
 		packages.NeedTypes |
 		packages.NeedTypesInfo |
 		packages.NeedSyntax |
@@ -48,9 +78,9 @@ func LoadPackages(patterns []string, dir string, recursive bool) ([]*packages.Pa
 	env = append(env, "GOCACHE="+cacheDir)
 
 	// Expand patterns if recursive mode is strongly requested
-	finalPatterns := make([]string, len(patterns))
-	copy(finalPatterns, patterns)
-	if recursive {
+	finalPatterns := make([]string, len(opts.Patterns))
+	copy(finalPatterns, opts.Patterns)
+	if opts.Recursive {
 		for i, p := range finalPatterns {
 			if p == "." {
 				finalPatterns[i] = "./..."
@@ -58,11 +88,20 @@ func LoadPackages(patterns []string, dir string, recursive bool) ([]*packages.Pa
 		}
 	}
 
+	var buildFlags []string
+	if len(opts.Tags) > 0 {
+		buildFlags = append(buildFlags, "-tags="+strings.Join(opts.Tags, ","))
+	}
+	if opts.Mod != "" {
+		buildFlags = append(buildFlags, "-mod="+opts.Mod)
+	}
+
 	cfg := &packages.Config{
-		Mode:  mode,
-		Dir:   dir,
-		Tests: true, // Analyze test files as well
-		Env:   env,
+		Mode:       mode,
+		Dir:        opts.Dir,
+		Tests:      !opts.IgnoreTests,
+		Env:        env,
+		BuildFlags: buildFlags,
 	}
 
 	pkgs, err := packagesLoad(cfg, finalPatterns...)
@@ -73,13 +112,13 @@ func LoadPackages(patterns []string, dir string, recursive bool) ([]*packages.Pa
 	// Check if we need to apply Smart Module Recursion.
 	// This happens if the user likely targeted a repo root (e.g., ".") that has no Go files itself,
 	// but contains a module definition and sub-packages.
-	if !recursive && shouldRetryRecursive(pkgs, patterns, dir) {
+	if !opts.Recursive && shouldRetryRecursive(pkgs, opts.Patterns, opts.Dir) {
 		log.Println("[INFO] Module root detected with no source files. Switching to recursive mode ('./...').")
 
 		// Adjust patterns to be recursive.
 		// We specifically target "." -> "./..." transformation.
-		recursivePatterns := make([]string, len(patterns))
-		for i, p := range patterns {
+		recursivePatterns := make([]string, len(opts.Patterns))
+		for i, p := range opts.Patterns {
 			if p == "." {
 				recursivePatterns[i] = "./..."
 			} else {

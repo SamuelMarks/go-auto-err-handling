@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/filter"
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -437,4 +438,154 @@ type errorReader struct{}
 
 func (e *errorReader) Read(_ []byte) (int, error) {
 	return 0, errors.New("boom")
+}
+
+func TestRunAnalyzer_DetectError(t *testing.T) {
+	orig := detectWithOptionsFn
+	defer func() { detectWithOptionsFn = orig }()
+	detectWithOptionsFn = func(_ []*packages.Package, _ DetectOptions) ([]InjectionPoint, error) {
+		return nil, errors.New("detect error")
+	}
+	pass := &analysis.Pass{
+		Pkg:  types.NewPackage("p", "p"),
+		Fset: token.NewFileSet(),
+	}
+	_, err := runAnalyzer(pass)
+	if err == nil {
+		t.Fatal("expected error from runAnalyzer")
+	}
+}
+
+func TestCheckAssertsWithBlank(t *testing.T) {
+	src := `package main
+
+func main() {
+	var i, j any
+	s, _ := i.(string)
+	_, _ = i.(string), j.(int)
+	_ = s
+}
+`
+	pkg, file, info, fset := loadTypes(t, src)
+	p := &packages.Package{
+		ID:        "main",
+		PkgPath:   "main",
+		Fset:      fset,
+		Syntax:    []*ast.File{file},
+		Types:     pkg,
+		TypesInfo: info,
+	}
+
+	pts, err := DetectWithOptions([]*packages.Package{p}, DetectOptions{
+		CheckAsserts: true,
+		CheckBlank:   true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pts) == 0 {
+		t.Fatal("expected type assertions to be detected with CheckAsserts and CheckBlank")
+	}
+}
+
+func TestShouldIncludePos_DebugSymbolMatch(t *testing.T) {
+	src := `package main
+
+import "errors"
+
+func fail() error { return errors.New("err") }
+
+func main() {
+	fail()
+}
+`
+	pkg, file, info, fset := loadTypes(t, src)
+	p := &packages.Package{
+		ID:        "main",
+		PkgPath:   "main",
+		Fset:      fset,
+		Syntax:    []*ast.File{file},
+		Types:     pkg,
+		TypesInfo: info,
+	}
+
+	flt := filter.New([]string{"main.fail"}, nil)
+	pts, err := DetectWithOptions([]*packages.Package{p}, DetectOptions{
+		Filter: flt,
+		Debug:  true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pts) != 0 {
+		t.Fatalf("expected fail() to be filtered by symbol, got %d points", len(pts))
+	}
+}
+
+func TestIsGlobalErrorIgnored_EdgeCases(t *testing.T) {
+	src := `package main
+
+import "errors"
+
+func f() error { return errors.New("err") }
+func m() (int, error) { return 0, errors.New("err") }
+
+var _ = recover()
+var r = recover()
+var _ = f()
+var x = f()
+var a, _ = m()
+var b, err = m()
+`
+	pkg, file, info, fset := loadTypes(t, src)
+	p := &packages.Package{
+		ID:        "main",
+		PkgPath:   "main",
+		Fset:      fset,
+		Syntax:    []*ast.File{file},
+		Types:     pkg,
+		TypesInfo: info,
+	}
+
+	pts, err := DetectWithOptions([]*packages.Package{p}, DetectOptions{
+		CheckBlank: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// _ = recover(), _ = f(), a, _ = m() should be detected
+	if len(pts) < 3 {
+		t.Fatalf("expected at least 3 detected points for blank global errors, got %d", len(pts))
+	}
+}
+
+func TestCheckBlankWithDebugNonBlankTuple(t *testing.T) {
+	src := `package main
+
+import "errors"
+
+func m() (int, error) { return 0, errors.New("err") }
+
+func main() {
+	x, err := m()
+	_, _ = x, err
+}
+`
+	pkg, file, info, fset := loadTypes(t, src)
+	p := &packages.Package{
+		ID:        "main",
+		PkgPath:   "main",
+		Fset:      fset,
+		Syntax:    []*ast.File{file},
+		Types:     pkg,
+		TypesInfo: info,
+	}
+
+	_, err := DetectWithOptions([]*packages.Package{p}, DetectOptions{
+		CheckBlank: true,
+		Debug:      true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }

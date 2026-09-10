@@ -57,6 +57,8 @@ type targetEntry struct {
 	dstStmt dst.Stmt
 	// dstCall is the resolved DST call expression (can be nil).
 	dstCall *dst.CallExpr // Can be nil if call resolution failed or not needed
+	// dstTA is the resolved DST type assertion expression (can be nil).
+	dstTA *dst.TypeAssertExpr
 }
 
 // NewInjector creates a new Injector for the given package.
@@ -114,10 +116,19 @@ func (i *Injector) RewriteFile(dstFile *dst.File, astFile *ast.File, points []an
 			}
 		}
 
+		var dstTA *dst.TypeAssertExpr
+		if p.TypeAssert != nil {
+			taRes, err := findDstNodeFunc(i.Fset, dstFile, astFile, p.TypeAssert)
+			if err == nil {
+				dstTA, _ = taRes.Node.(*dst.TypeAssertExpr)
+			}
+		}
+
 		targetMap[dstStmt] = append(targetMap[dstStmt], targetEntry{
 			point:   p,
 			dstStmt: dstStmt,
 			dstCall: dstCall,
+			dstTA:   dstTA,
 		})
 	}
 
@@ -248,16 +259,21 @@ func (i *Injector) RewriteFile(dstFile *dst.File, astFile *ast.File, points []an
 					newNodes = []dst.Stmt{converted}
 				}
 			default:
-				// Fallback generic generation
 				astCtx := i.getEnclosingContext(entry.point)
-				supportsErrReturn := i.supportsErrorReturn(astCtx.sig, astCtx.decl)
-				// Pass collapsed=true for standard statements and isTail check
-				newNodes, genErr = i.generateRewriteDST(entry.point, stmt, entry.dstCall, astCtx.sig, astCtx.decl, true, isTail, dstFile)
-				if genErr == nil && len(newNodes) == 0 && i.TestParam == "" && !supportsErrReturn {
-					var needsLogImport bool
-					newNodes, needsLogImport, genErr = i.generateNonErrorFallbackDST(entry.point, stmt, i.NonErrorFallback)
-					if genErr == nil && len(newNodes) > 0 && needsLogImport {
-						i.addImportDST(dstFile, "log")
+				if entry.point.Kind == analysis.KindTypeAssert {
+					newNodes, genErr = i.generateTypeAssertRewriteDST(entry.point, stmt, entry.dstTA, astCtx.sig, astCtx.decl, dstFile)
+				} else if entry.point.Kind == analysis.KindRecover {
+					newNodes, genErr = i.generateRecoverRewriteDST(entry.point, stmt, entry.dstCall, astCtx.sig, astCtx.decl, dstFile)
+				} else {
+					supportsErrReturn := i.supportsErrorReturn(astCtx.sig, astCtx.decl)
+					// Pass collapsed=true for standard statements and isTail check
+					newNodes, genErr = i.generateRewriteDST(entry.point, stmt, entry.dstCall, astCtx.sig, astCtx.decl, true, isTail, dstFile)
+					if genErr == nil && len(newNodes) == 0 && i.TestParam == "" && !supportsErrReturn {
+						var needsLogImport bool
+						newNodes, needsLogImport, genErr = i.generateNonErrorFallbackDST(entry.point, stmt, i.NonErrorFallback)
+						if genErr == nil && len(newNodes) > 0 && needsLogImport {
+							i.addImportDST(dstFile, "log")
+						}
 					}
 				}
 			}
@@ -890,6 +906,216 @@ func (i *Injector) generateGoRewriteDST(point analysis.InjectionPoint, goStmt *d
 	}, nil
 }
 
+func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt, dstTA *dst.TypeAssertExpr, sig *types.Signature, decl *ast.FuncDecl, dstFile *dst.File) ([]dst.Stmt, error) {
+	scope := i.getScope(point.Pos, point.File)
+	okName := analysis.GenerateUniqueName(scope, "ok")
+	errName := analysis.GenerateUniqueName(scope, "err")
+
+	var assignStmt dst.Stmt
+	switch s := dstStmt.(type) {
+	case *dst.AssignStmt:
+		clone := dst.Clone(s).(*dst.AssignStmt)
+		astgen.ClearDecorations(clone)
+		if len(clone.Lhs) == 1 {
+			clone.Lhs = append(clone.Lhs, dst.NewIdent(okName))
+			assignStmt = clone
+		} else if len(clone.Lhs) >= 2 {
+			clone.Lhs[1] = dst.NewIdent(okName)
+			assignStmt = clone
+		}
+	case *dst.ExprStmt:
+		if dstTA == nil {
+			if ta, ok := s.X.(*dst.TypeAssertExpr); ok {
+				dstTA = ta
+			}
+		}
+		if dstTA != nil {
+			taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
+			astgen.ClearDecorations(taClone)
+			assignStmt = &dst.AssignStmt{
+				Lhs: []dst.Expr{dst.NewIdent("_"), dst.NewIdent(okName)},
+				Tok: token.DEFINE,
+				Rhs: []dst.Expr{taClone},
+			}
+		}
+	}
+
+	if assignStmt == nil {
+		return nil, nil
+	}
+
+	var handlerBlock *dst.BlockStmt
+	if i.TestParam != "" {
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.ExprStmt{
+					X: &dst.CallExpr{
+						Fun: &dst.SelectorExpr{
+							X:   dst.NewIdent(i.TestParam),
+							Sel: dst.NewIdent("Fatal"),
+						},
+						Args: []dst.Expr{&dst.BasicLit{Kind: token.STRING, Value: `"type assertion failed"`}},
+					},
+				},
+			},
+		}
+	} else if i.supportsErrorReturn(sig, decl) {
+		i.addImportDST(dstFile, "fmt")
+		zeroExprs, err := i.generateZeroReturns(point, sig, decl)
+		if err != nil {
+			return nil, err
+		}
+		retExprs, imports, err := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, "type assertion")
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range imports {
+			i.addImportDST(dstFile, imp)
+		}
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.AssignStmt{
+					Lhs: []dst.Expr{dst.NewIdent(errName)},
+					Tok: token.DEFINE,
+					Rhs: []dst.Expr{
+						&dst.CallExpr{
+							Fun: &dst.SelectorExpr{
+								X:   dst.NewIdent("fmt"),
+								Sel: dst.NewIdent("Errorf"),
+							},
+							Args: []dst.Expr{
+								&dst.BasicLit{Kind: token.STRING, Value: `"type assertion failed"`},
+							},
+						},
+					},
+				},
+				&dst.ReturnStmt{Results: retExprs},
+			},
+		}
+	} else {
+		i.addImportDST(dstFile, "log")
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.ExprStmt{
+					X: &dst.CallExpr{
+						Fun: &dst.SelectorExpr{
+							X:   dst.NewIdent("log"),
+							Sel: dst.NewIdent("Printf"),
+						},
+						Args: []dst.Expr{&dst.BasicLit{Kind: token.STRING, Value: `"type assertion failed"`}},
+					},
+				},
+			},
+		}
+	}
+
+	checkStmt := &dst.IfStmt{
+		Cond: &dst.UnaryExpr{
+			Op: token.NOT,
+			X:  dst.NewIdent(okName),
+		},
+		Body: handlerBlock,
+	}
+
+	return []dst.Stmt{assignStmt, checkStmt}, nil
+}
+
+func (i *Injector) generateRecoverRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt, dstCall *dst.CallExpr, sig *types.Signature, decl *ast.FuncDecl, dstFile *dst.File) ([]dst.Stmt, error) {
+	scope := i.getScope(point.Pos, point.File)
+	rName := analysis.GenerateUniqueName(scope, "r")
+	errName := analysis.GenerateUniqueName(scope, "err")
+
+	callExpr := &dst.CallExpr{Fun: dst.NewIdent("recover")}
+
+	var handlerBlock *dst.BlockStmt
+	if i.TestParam != "" {
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.ExprStmt{
+					X: &dst.CallExpr{
+						Fun: &dst.SelectorExpr{
+							X:   dst.NewIdent(i.TestParam),
+							Sel: dst.NewIdent("Fatalf"),
+						},
+						Args: []dst.Expr{
+							&dst.BasicLit{Kind: token.STRING, Value: `"recovered panic: %v"`},
+							dst.NewIdent(rName),
+						},
+					},
+				},
+			},
+		}
+	} else if i.supportsErrorReturn(sig, decl) {
+		i.addImportDST(dstFile, "fmt")
+		zeroExprs, err := i.generateZeroReturns(point, sig, decl)
+		if err != nil {
+			return nil, err
+		}
+		retExprs, imports, err := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, "recover")
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range imports {
+			i.addImportDST(dstFile, imp)
+		}
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.AssignStmt{
+					Lhs: []dst.Expr{dst.NewIdent(errName)},
+					Tok: token.DEFINE,
+					Rhs: []dst.Expr{
+						&dst.CallExpr{
+							Fun: &dst.SelectorExpr{
+								X:   dst.NewIdent("fmt"),
+								Sel: dst.NewIdent("Errorf"),
+							},
+							Args: []dst.Expr{
+								&dst.BasicLit{Kind: token.STRING, Value: `"%v"`},
+								dst.NewIdent(rName),
+							},
+						},
+					},
+				},
+				&dst.ReturnStmt{Results: retExprs},
+			},
+		}
+	} else {
+		i.addImportDST(dstFile, "log")
+		handlerBlock = &dst.BlockStmt{
+			List: []dst.Stmt{
+				&dst.ExprStmt{
+					X: &dst.CallExpr{
+						Fun: &dst.SelectorExpr{
+							X:   dst.NewIdent("log"),
+							Sel: dst.NewIdent("Printf"),
+						},
+						Args: []dst.Expr{
+							&dst.BasicLit{Kind: token.STRING, Value: `"recovered panic: %v"`},
+							dst.NewIdent(rName),
+						},
+					},
+				},
+			},
+		}
+	}
+
+	ifStmt := &dst.IfStmt{
+		Init: &dst.AssignStmt{
+			Lhs: []dst.Expr{dst.NewIdent(rName)},
+			Tok: token.DEFINE,
+			Rhs: []dst.Expr{callExpr},
+		},
+		Cond: &dst.BinaryExpr{
+			X:  dst.NewIdent(rName),
+			Op: token.NEQ,
+			Y:  dst.NewIdent("nil"),
+		},
+		Body: handlerBlock,
+	}
+
+	return []dst.Stmt{ifStmt}, nil
+}
+
 func (i *Injector) generateZeroReturns(point analysis.InjectionPoint, sig *types.Signature, decl *ast.FuncDecl) ([]dst.Expr, error) {
 	var zeroExprs []dst.Expr
 	if sig != nil {
@@ -1208,7 +1434,7 @@ func (i *Injector) resolveFuncName(point analysis.InjectionPoint) string {
 }
 
 func (i *Injector) getScope(pos token.Pos, file *ast.File) *types.Scope {
-	if i.Pkg.TypesInfo == nil {
+	if i.Pkg == nil || i.Pkg.TypesInfo == nil {
 		return nil
 	}
 	path, _ := astutil.PathEnclosingInterval(file, pos, pos)
@@ -1220,9 +1446,21 @@ func (i *Injector) getScope(pos token.Pos, file *ast.File) *types.Scope {
 	return i.Pkg.Types.Scope()
 }
 
+var errorInterface *types.Interface
+
+func init() {
+	errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+}
+
 func (i *Injector) isErrorType(t types.Type) bool {
-	return t.String() == "error" || t.String() == "builtin.error" ||
-		types.Identical(t, types.Universe.Lookup("error").Type())
+	if t == nil {
+		return false
+	}
+	if t.String() == "error" || t.String() == "builtin.error" ||
+		types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	return types.Implements(t, errorInterface)
 }
 
 func (i *Injector) isErrorExpr(e ast.Expr) bool {
@@ -1234,14 +1472,14 @@ func (i *Injector) isErrorExpr(e ast.Expr) bool {
 
 func (i *Injector) supportsErrorReturn(sig *types.Signature, decl *ast.FuncDecl) bool {
 	if sig != nil && sig.Results().Len() > 0 {
-		last := sig.Results().At(sig.Results().Len() - 1)
-		if i.isErrorType(last.Type()) {
-			return true
+		for idx := 0; idx < sig.Results().Len(); idx++ {
+			if i.isErrorType(sig.Results().At(idx).Type()) {
+				return true
+			}
 		}
 	} else if decl != nil && decl.Type.Results != nil {
-		list := decl.Type.Results.List
-		if len(list) > 0 {
-			if i.isErrorExpr(list[len(list)-1].Type) {
+		for _, item := range decl.Type.Results.List {
+			if i.isErrorExpr(item.Type) {
 				return true
 			}
 		}

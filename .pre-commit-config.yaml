@@ -1,0 +1,36 @@
+repos:
+  - repo: local
+    hooks:
+      - id: go-fmt
+        name: Check code formatting (auto-format fix & recheck)
+        entry: bash scripts/check-format.sh
+        language: system
+        files: \.go$
+
+      - id: go-build
+        name: Build
+        entry: go build ./...
+        language: system
+        pass_filenames: false
+        files: \.go$
+
+      - id: go-lint
+        name: Lint
+        entry: go vet ./...
+        language: system
+        pass_filenames: false
+        files: \.go$
+
+      - id: go-test
+        name: Test
+        entry: go test ./...
+        language: system
+        pass_filenames: false
+        files: \.go$
+
+      - id: update-coverage-shields
+        name: Update '% doc coverage' and '% test coverage' shields
+        entry: bash scripts/update-coverage.sh
+        language: system
+        pass_filenames: false
+        files: (\.go$|^README\.md$)

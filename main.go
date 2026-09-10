@@ -4,6 +4,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/runner"
 	"github.com/alecthomas/kong"
@@ -50,6 +51,17 @@ func run(args []string, stdout io.Writer) error {
 	log.SetOutput(stdout)
 	log.Printf("Starting analysis on paths: %v", cfg.Paths)
 
+	var tags []string
+	if cfg.Tags != "" {
+		for _, t := range strings.FieldsFunc(cfg.Tags, func(r rune) bool {
+			return r == ',' || r == ' '
+		}) {
+			if t != "" {
+				tags = append(tags, t)
+			}
+		}
+	}
+
 	// Map CLI Config to Library Options.
 	opts := runner.Options{
 		EnablePreexistingErr: cfg.EnablePreexistingErr,
@@ -68,6 +80,19 @@ func run(args []string, stdout io.Writer) error {
 		PanicToReturn:        cfg.PanicToReturn,
 		RetainPanics:         cfg.RetainPanics,
 		Recursive:            !cfg.NoRecursive, // Invert flag for runner options
+		Blank:                cfg.Blank,
+		Asserts:              cfg.Asserts,
+		IgnoreTests:          cfg.IgnoreTests,
+		IgnoreGenerated:      cfg.IgnoreGenerated,
+		Exclude:              cfg.Exclude,
+		ExcludeOnly:          cfg.ExcludeOnly,
+		Tags:                 tags,
+		Mod:                  cfg.Mod,
+		AbsPath:              cfg.AbsPath,
+		Verbose:              cfg.Verbose,
+		Ignore:               cfg.Ignore,
+		IgnorePkg:            cfg.IgnorePkg,
+		Stdout:               stdout,
 	}
 
 	// Log active modes.

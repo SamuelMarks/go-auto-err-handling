@@ -13,25 +13,60 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// errorType caches the universe error interface for Implements checks.
+var errorType *types.Interface
+
+func init() {
+	errorType = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+}
+
+// InjectionPointKind categorizes the nature of an unhandled error or assertion site.
+type InjectionPointKind int
+
+const (
+	// KindCall indicates an error-returning function or method call.
+	KindCall InjectionPointKind = iota
+	// KindTypeAssert indicates an unchecked type assertion.
+	KindTypeAssert
+	// KindRecover indicates an unhandled call to built-in recover().
+	KindRecover
+)
+
 // InjectionPoint represents a location in the code where an error is unhandled.
 type InjectionPoint struct {
 	// Pkg is the package containing the code.
 	Pkg *packages.Package
 	// File is the AST file containing the statement.
 	File *ast.File
-	// Call is the function call expression returning the error.
+	// Call is the function call expression returning the error. Nil for type assertions.
 	Call *ast.CallExpr
+	// TypeAssert is the type assertion expression. Nil for call expressions.
+	TypeAssert *ast.TypeAssertExpr
+	// Kind classifies the site as a call, type assertion, or recover invocation.
+	Kind InjectionPointKind
 	// Assign is the assignment statement (e.g., "_ = foo()"). Nil if it's a bare expression, defer, go, or gen decl.
 	// If the call is inside a composite literal, Assign points to the statement holding the literal (if AssignStmt).
 	Assign *ast.AssignStmt
 	// Stmt is the statement wrapping the call.
 	// Can be *ast.ExprStmt, *ast.AssignStmt, *ast.DeferStmt, *ast.GoStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.ReturnStmt, or nil for Global Decls.
 	Stmt ast.Stmt
-	// Pos is the position of the error return (usually the call site).
+	// Pos is the position of the error return or assertion (usually the call or assertion site).
 	Pos token.Pos
 }
 
-// Detect scans the provided packages for unhandled errors.
+// DetectOptions controls detection behavior for unhandled errors and type assertions.
+type DetectOptions struct {
+	// Filter defines file and symbol exclusion rules.
+	Filter *filter.Filter
+	// Debug enables verbose debug logging.
+	Debug bool
+	// CheckBlank enables checking for errors assigned to the blank identifier.
+	CheckBlank bool
+	// CheckAsserts enables checking for unchecked type assertions.
+	CheckAsserts bool
+}
+
+// Detect scans the provided packages for unhandled errors with default settings.
 // It detects calls processing errors that are ignored via blank identifier,
 // treated as expression statements, ignored in defer/go statements,
 // embedded in control structures, ignored in global variable initializers,
@@ -46,6 +81,21 @@ type InjectionPoint struct {
 //
 // Returns a slice of detected points where error handling is missing.
 func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]InjectionPoint, error) {
+	return DetectWithOptions(pkgs, DetectOptions{
+		Filter:       flt,
+		Debug:        debug,
+		CheckBlank:   true,
+		CheckAsserts: false,
+	})
+}
+
+// DetectWithOptions scans the provided packages for unhandled errors using custom options.
+//
+// pkgs: The list of packages to analyze.
+// opts: Detection configuration options.
+//
+// Returns a slice of detected points where error handling is missing.
+func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]InjectionPoint, error) {
 	var injectionPoints []InjectionPoint
 
 	for _, pkg := range pkgs {
@@ -55,39 +105,52 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 
 			ast.Inspect(file, func(node ast.Node) bool {
 				// Helper to register points
-				addPoint := func(call *ast.CallExpr, stmt ast.Stmt, assign *ast.AssignStmt) {
-					if shouldInclude(pkg, file, call, stmt, cmap, flt, debug) {
+				addPoint := func(call *ast.CallExpr, ta *ast.TypeAssertExpr, kind InjectionPointKind, stmt ast.Stmt, assign *ast.AssignStmt, pos token.Pos) {
+					if shouldIncludePos(pkg, file, pos, call, stmt, cmap, opts.Filter, opts.Debug) {
 						injectionPoints = append(injectionPoints, InjectionPoint{
-							Pkg:    pkg,
-							File:   file,
-							Call:   call,
-							Stmt:   stmt,
-							Assign: assign,
-							Pos:    call.Pos(),
+							Pkg:        pkg,
+							File:       file,
+							Call:       call,
+							TypeAssert: ta,
+							Kind:       kind,
+							Stmt:       stmt,
+							Assign:     assign,
+							Pos:        pos,
 						})
 					}
+				}
+
+				callKind := func(c *ast.CallExpr) InjectionPointKind {
+					if isRecover(pkg.TypesInfo, c) {
+						return KindRecover
+					}
+					return KindCall
 				}
 
 				// Helper to scan CompositeLiterals
 				scanComposite := func(root ast.Expr, stmt ast.Stmt, assign *ast.AssignStmt) {
 					checkForCompositeLit(pkg.TypesInfo, root, func(c *ast.CallExpr) {
-						addPoint(c, stmt, assign)
+						addPoint(c, nil, callKind(c), stmt, assign, c.Pos())
 					})
 				}
 
-				// Case 1: Expression Statement (Bare call)
+				// Case 1: Expression Statement (Bare call or assertion)
 				if exprStmt, ok := node.(*ast.ExprStmt); ok {
 					// Check root call
 					if call, ok := exprStmt.X.(*ast.CallExpr); ok {
 						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, exprStmt, nil)
-						} else if debug {
+							addPoint(call, nil, callKind(call), exprStmt, nil, call.Pos())
+						} else if opts.Debug {
 							logDebug(pkg, call, "ExprStmt call does not return error")
+						}
+					} else if opts.CheckAsserts {
+						if ta, ok := exprStmt.X.(*ast.TypeAssertExpr); ok && ta.Type != nil {
+							addPoint(nil, ta, KindTypeAssert, exprStmt, nil, ta.Pos())
 						}
 					}
 					// Check chains (e.g. foo().bar())
 					checkForChains(pkg.TypesInfo, exprStmt.X, func(c *ast.CallExpr) {
-						addPoint(c, exprStmt, nil)
+						addPoint(c, nil, callKind(c), exprStmt, nil, c.Pos())
 					})
 					// Check CompositeLit inside ExprStmt (e.g. &S{f()})
 					scanComposite(exprStmt.X, exprStmt, nil)
@@ -96,39 +159,66 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 					return true
 				}
 
-				// Case 2: Assignment Statement (Assigned to _)
+				// Case 2: Assignment Statement (Assigned to _ or type assertion)
 				if assignStmt, ok := node.(*ast.AssignStmt); ok {
+					// Type Assertions in assignment
+					if opts.CheckAsserts {
+						if len(assignStmt.Rhs) == 1 {
+							if ta, ok := assignStmt.Rhs[0].(*ast.TypeAssertExpr); ok && ta.Type != nil {
+								if len(assignStmt.Lhs) < 2 {
+									// s := i.(string)
+									addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, ta.Pos())
+								} else if opts.CheckBlank && isBlankIdentifier(assignStmt.Lhs[1]) {
+									// s, _ := i.(string)
+									addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, assignStmt.Lhs[1].Pos())
+								}
+							}
+						} else {
+							for i, rhsExpr := range assignStmt.Rhs {
+								if ta, ok := rhsExpr.(*ast.TypeAssertExpr); ok && ta.Type != nil {
+									if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) && opts.CheckBlank {
+										addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, assignStmt.Lhs[i].Pos())
+									}
+								}
+							}
+						}
+					}
+
 					// Iterate over RHS to handle N:N or 1:N cases
 					for i, rhs := range assignStmt.Rhs {
 						if call, ok := rhs.(*ast.CallExpr); ok {
-							if checksOut, errorIndex := isErrorReturningCall(pkg.TypesInfo, call); checksOut {
-
-								// Determine which LHS corresponds to the error
-								var lhsExpr ast.Expr
-
-								if len(assignStmt.Lhs) == len(assignStmt.Rhs) {
-									// N:N Case. e.g. x, y = a(), b()
-									lhsExpr = assignStmt.Lhs[i]
-								} else {
-									// 1:N Case (Tuple). e.g. x, y = f()
-									// errorIndex indicates position in the tuple (0-indexed)
-									if errorIndex < len(assignStmt.Lhs) {
-										lhsExpr = assignStmt.Lhs[errorIndex]
+							if isRecover(pkg.TypesInfo, call) {
+								if opts.CheckBlank {
+									if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) {
+										addPoint(call, nil, KindRecover, assignStmt, assignStmt, call.Pos())
 									}
 								}
-
-								// If the matching LHS is a blank identifier, it's a hole.
-								if isBlankIdentifier(lhsExpr) {
-									addPoint(call, assignStmt, assignStmt)
-								} else if debug {
-									logDebug(pkg, call, "Error not assigned to blank identifier")
+							} else if checksOut, errorIndices := errorIndicesInCall(pkg.TypesInfo, call); checksOut {
+								if opts.CheckBlank {
+									if len(assignStmt.Lhs) == len(assignStmt.Rhs) {
+										// N:N Case. e.g. x, y = a(), b()
+										if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) {
+											addPoint(call, nil, KindCall, assignStmt, assignStmt, call.Pos())
+										} else if opts.Debug {
+											logDebug(pkg, call, "Error not assigned to blank identifier")
+										}
+									} else {
+										// 1:N Case (Tuple). e.g. x, y = f()
+										for _, errorIndex := range errorIndices {
+											if errorIndex < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[errorIndex]) {
+												addPoint(call, nil, KindCall, assignStmt, assignStmt, call.Pos())
+											} else if opts.Debug {
+												logDebug(pkg, call, "Error not assigned to blank identifier")
+											}
+										}
+									}
 								}
 							}
 						}
 
 						// Check chains in RHS
 						checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-							addPoint(c, assignStmt, assignStmt)
+							addPoint(c, nil, callKind(c), assignStmt, assignStmt, c.Pos())
 						})
 
 						// Check CompositeLit in RHS
@@ -140,13 +230,13 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 				// Case 3: Defer Statement
 				if deferStmt, ok := node.(*ast.DeferStmt); ok {
 					if isUnhandledError(pkg.TypesInfo, deferStmt.Call) {
-						addPoint(deferStmt.Call, deferStmt, nil)
-					} else if debug {
+						addPoint(deferStmt.Call, nil, callKind(deferStmt.Call), deferStmt, nil, deferStmt.Call.Pos())
+					} else if opts.Debug {
 						logDebug(pkg, deferStmt.Call, "Defer statement does not return error")
 					}
 					// Check chains in defer
 					checkForChains(pkg.TypesInfo, deferStmt.Call, func(c *ast.CallExpr) {
-						addPoint(c, deferStmt, nil)
+						addPoint(c, nil, callKind(c), deferStmt, nil, c.Pos())
 					})
 					return true
 				}
@@ -154,13 +244,13 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 				// Case 4: Go Statement
 				if goStmt, ok := node.(*ast.GoStmt); ok {
 					if isUnhandledError(pkg.TypesInfo, goStmt.Call) {
-						addPoint(goStmt.Call, goStmt, nil)
-					} else if debug {
+						addPoint(goStmt.Call, nil, callKind(goStmt.Call), goStmt, nil, goStmt.Call.Pos())
+					} else if opts.Debug {
 						logDebug(pkg, goStmt.Call, "Go statement call does not return error")
 					}
 					// Check chains in go stmt
 					checkForChains(pkg.TypesInfo, goStmt.Call, func(c *ast.CallExpr) {
-						addPoint(c, goStmt, nil)
+						addPoint(c, nil, callKind(c), goStmt, nil, c.Pos())
 					})
 					return true
 				}
@@ -169,8 +259,8 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 				if ifStmt, ok := node.(*ast.IfStmt); ok {
 					if call := findSafeEmbeddedCall(ifStmt.Cond); call != nil {
 						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, ifStmt, nil)
-						} else if debug {
+							addPoint(call, nil, callKind(call), ifStmt, nil, call.Pos())
+						} else if opts.Debug {
 							logDebug(pkg, call, "Embedded if-condition call does not return error")
 						}
 					}
@@ -181,7 +271,7 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 				if switchStmt, ok := node.(*ast.SwitchStmt); ok {
 					if call := findSafeEmbeddedCall(switchStmt.Tag); call != nil {
 						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, switchStmt, nil)
+							addPoint(call, nil, callKind(call), switchStmt, nil, call.Pos())
 						}
 					}
 					return true
@@ -200,20 +290,31 @@ func Detect(pkgs []*packages.Package, flt *filter.Filter, debug bool) ([]Injecti
 				if genDecl, ok := node.(*ast.GenDecl); ok && genDecl.Tok == token.VAR {
 					for _, spec := range genDecl.Specs {
 						if vSpec, ok := spec.(*ast.ValueSpec); ok {
+							if opts.CheckAsserts && len(vSpec.Values) == 1 {
+								if ta, ok := vSpec.Values[0].(*ast.TypeAssertExpr); ok && ta.Type != nil {
+									if len(vSpec.Names) < 2 {
+										addPoint(nil, ta, KindTypeAssert, nil, nil, ta.Pos())
+									} else if opts.CheckBlank && isBlankIdentifier(vSpec.Names[1]) {
+										addPoint(nil, ta, KindTypeAssert, nil, nil, vSpec.Names[1].Pos())
+									}
+								}
+							}
 							for i, rhs := range vSpec.Values {
 								// Check Root Call
 								if call, ok := rhs.(*ast.CallExpr); ok {
 									if isGlobalErrorIgnored(pkg.TypesInfo, vSpec, i, call) {
-										addPoint(call, nil, nil)
+										if opts.CheckBlank {
+											addPoint(call, nil, callKind(call), nil, nil, call.Pos())
+										}
 									}
 								}
 								// Check Chains in Global Init
 								checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-									addPoint(c, nil, nil)
+									addPoint(c, nil, callKind(c), nil, nil, c.Pos())
 								})
 								// Composite Global Init? var x = S{F: fail()}
 								checkForCompositeLit(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-									addPoint(c, nil, nil)
+									addPoint(c, nil, callKind(c), nil, nil, c.Pos())
 								})
 							}
 						}
@@ -311,23 +412,29 @@ func findSafeEmbeddedCall(expr ast.Expr) *ast.CallExpr {
 
 // isGlobalErrorIgnored logic mirrors checks for AssignStmt but for ValueSpec.
 func isGlobalErrorIgnored(info *types.Info, vSpec *ast.ValueSpec, rhsIndex int, call *ast.CallExpr) bool {
-	checksOut, errorIndex := isErrorReturningCall(info, call)
+	if isRecover(info, call) {
+		return rhsIndex < len(vSpec.Names) && isBlankIdentifier(vSpec.Names[rhsIndex])
+	}
+
+	checksOut, errorIndices := errorIndicesInCall(info, call)
 	if !checksOut {
 		return false
 	}
 
-	var lhsExpr ast.Expr
 	if len(vSpec.Names) == len(vSpec.Values) {
 		// 1-to-1 assignment
-		lhsExpr = vSpec.Names[rhsIndex]
-	} else if len(vSpec.Values) == 1 {
+		return rhsIndex < len(vSpec.Names) && isBlankIdentifier(vSpec.Names[rhsIndex])
+	}
+	if len(vSpec.Values) == 1 {
 		// Multi-return function call is the single RHS
-		if errorIndex < len(vSpec.Names) {
-			lhsExpr = vSpec.Names[errorIndex]
+		for _, errIdx := range errorIndices {
+			if errIdx < len(vSpec.Names) && isBlankIdentifier(vSpec.Names[errIdx]) {
+				return true
+			}
 		}
 	}
 
-	return isBlankIdentifier(lhsExpr)
+	return false
 }
 
 // shouldInclude checks if the detected call satisfies the filter and directives.
@@ -342,13 +449,33 @@ func isGlobalErrorIgnored(info *types.Info, vSpec *ast.ValueSpec, rhsIndex int, 
 //
 // Returns true if the call should be processed.
 func shouldInclude(pkg *packages.Package, file *ast.File, call *ast.CallExpr, stmt ast.Stmt, cmap ast.CommentMap, flt *filter.Filter, debug bool) bool {
+	var pos token.Pos
+	if call != nil {
+		pos = call.Pos()
+	}
+	return shouldIncludePos(pkg, file, pos, call, stmt, cmap, flt, debug)
+}
+
+// shouldIncludePos checks if the detected site at pos satisfies the filter and directives.
+//
+// pkg: Package info.
+// file: AST File.
+// pos: Target position.
+// call: The call expression (may be nil).
+// stmt: The statement wrapping the site.
+// cmap: The comment map for the file.
+// flt: Filter object.
+// debug: Enable verbose logging.
+//
+// Returns true if the site should be processed.
+func shouldIncludePos(pkg *packages.Package, file *ast.File, pos token.Pos, call *ast.CallExpr, stmt ast.Stmt, cmap ast.CommentMap, flt *filter.Filter, debug bool) bool {
 	// 1. Check Filters
 	if flt != nil {
 		// Update: Handle error-returning MatchesFile
-		matchedFile, err := flt.MatchesFile(pkg.Fset, call.Pos())
+		matchedFile, err := flt.MatchesFile(pkg.Fset, pos)
 		if err != nil {
 			if debug {
-				logDebug(pkg, call, fmt.Sprintf("Error checking file filter: %v", err))
+				logDebugPos(pkg, pos, fmt.Sprintf("Error checking file filter: %v", err))
 			}
 			// If we can't check file (permission?), skipping usually safer or better to fail?
 			// We skip to be safe.
@@ -356,17 +483,25 @@ func shouldInclude(pkg *packages.Package, file *ast.File, call *ast.CallExpr, st
 		}
 		if matchedFile {
 			if debug {
-				logDebug(pkg, call, fmt.Sprintf("Filtered by file glob: %s", pkg.Fset.Position(call.Pos()).Filename))
+				logDebugPos(pkg, pos, fmt.Sprintf("Filtered by file glob: %s", pkg.Fset.Position(pos).Filename))
 			}
 			return false
 		}
 
-		if fn := getCalledFunction(pkg.TypesInfo, call); fn != nil {
-			if flt.MatchesSymbol(fn) {
+		if call != nil {
+			if flt.MatchesCall(pkg.TypesInfo, call) {
 				if debug {
-					logDebug(pkg, call, fmt.Sprintf("Filtered by symbol glob: %s.%s", fn.Pkg().Path(), fn.Name()))
+					logDebugPos(pkg, pos, fmt.Sprintf("Filtered by symbol/call exclusion: %s", pkg.Fset.Position(pos).Filename))
 				}
 				return false
+			}
+			if fn := getCalledFunction(pkg.TypesInfo, call); fn != nil {
+				if flt.MatchesSymbol(fn) {
+					if debug {
+						logDebugPos(pkg, pos, fmt.Sprintf("Filtered by symbol glob: %s.%s", fn.Pkg().Path(), fn.Name()))
+					}
+					return false
+				}
 			}
 		}
 	}
@@ -375,7 +510,7 @@ func shouldInclude(pkg *packages.Package, file *ast.File, call *ast.CallExpr, st
 	// Stmt might be nil for global vars logic
 	if stmt != nil && hasIgnoreDirective(stmt, cmap) {
 		if debug {
-			logDebug(pkg, call, "Skipped by directive 'auto-err:ignore'")
+			logDebugPos(pkg, pos, "Skipped by directive 'auto-err:ignore'")
 		}
 		return false
 	}
@@ -413,19 +548,85 @@ func hasIgnoreDirective(node ast.Node, cmap ast.CommentMap) bool {
 // call: The call node.
 // reason: The explanation.
 func logDebug(pkg *packages.Package, call *ast.CallExpr, reason string) {
-	pos := pkg.Fset.Position(call.Pos())
-	log.Printf("[DEBUG] Skipped call at %s:%d: %s", pos.Filename, pos.Line, reason)
+	var pos token.Pos
+	if call != nil {
+		pos = call.Pos()
+	}
+	logDebugPos(pkg, pos, reason)
 }
 
-// isUnhandledError checks if the call is an error returning function.
+// logDebugPos prints a formatted debug message explaining why a site was skipped.
+//
+// pkg: Context package.
+// pos: The position.
+// reason: The explanation.
+func logDebugPos(pkg *packages.Package, pos token.Pos, reason string) {
+	position := pkg.Fset.Position(pos)
+	log.Printf("[DEBUG] Skipped call at %s:%d: %s", position.Filename, position.Line, reason)
+}
+
+// isUnhandledError checks if the call is an error returning function or recover.
 //
 // info: Type info.
 // call: Call expression.
 //
 // Returns true if unhandled.
 func isUnhandledError(info *types.Info, call *ast.CallExpr) bool {
+	if isRecover(info, call) {
+		return true
+	}
 	ok, _ := isErrorReturningCall(info, call)
 	return ok
+}
+
+// isRecover returns true if the call is to the built-in recover() function.
+//
+// info: Type info.
+// call: Call expression.
+//
+// Returns true if recover() call.
+func isRecover(info *types.Info, call *ast.CallExpr) bool {
+	if info == nil || call == nil {
+		return false
+	}
+	if fun, ok := call.Fun.(*ast.Ident); ok {
+		if _, ok := info.Uses[fun].(*types.Builtin); ok {
+			return fun.Name == "recover"
+		}
+	}
+	return false
+}
+
+// errorIndicesInCall checks return types and returns all indices containing errors.
+//
+// info: Type info.
+// call: Call expr.
+//
+// Returns true if any error returned, and list of indices.
+func errorIndicesInCall(info *types.Info, call *ast.CallExpr) (bool, []int) {
+	if info == nil || call == nil {
+		return false, nil
+	}
+	tv, ok := info.Types[call]
+	if !ok || tv.IsVoid() {
+		return false, nil
+	}
+
+	tuple, isTuple := tv.Type.(*types.Tuple)
+	if !isTuple {
+		if isErrorType(tv.Type) {
+			return true, []int{0}
+		}
+		return false, nil
+	}
+
+	var indices []int
+	for i := 0; i < tuple.Len(); i++ {
+		if isErrorType(tuple.At(i).Type()) {
+			indices = append(indices, i)
+		}
+	}
+	return len(indices) > 0, indices
 }
 
 // isErrorReturningCall checks return types.
@@ -433,53 +634,29 @@ func isUnhandledError(info *types.Info, call *ast.CallExpr) bool {
 // info: Type info.
 // call: Call expr.
 //
-// Returns true if error is returned, and its index.
+// Returns true if error is returned, and its last index.
 func isErrorReturningCall(info *types.Info, call *ast.CallExpr) (bool, int) {
-	if info == nil {
+	ok, indices := errorIndicesInCall(info, call)
+	if !ok || len(indices) == 0 {
 		return false, -1
 	}
-	tv, ok := info.Types[call]
-	if !ok {
-		return false, -1
-	}
-
-	isTuple := false
-	if _, ok := tv.Type.(*types.Tuple); ok {
-		isTuple = true
-	}
-
-	// Single Return
-	if !tv.IsVoid() && !isTuple {
-		if isErrorType(tv.Type) {
-			return true, 0
-		}
-	}
-
-	// Tuple Return
-	if tuple, ok := tv.Type.(*types.Tuple); ok {
-		if tuple.Len() > 0 {
-			// Iterate efficiently to find the error-typed return value.
-			// Conventionally it is the last one, but we search from end to start to be robust.
-			// Actually, typical convention is it's the LAST one.
-			// But for "partial ignore", we need to know exactly which index.
-			lastIndex := tuple.Len() - 1
-			last := tuple.At(lastIndex)
-			if isErrorType(last.Type()) {
-				return true, lastIndex
-			}
-		}
-	}
-	return false, -1
+	return true, indices[len(indices)-1]
 }
 
-// isErrorType robust check against universe error.
+// isErrorType robust check against universe error and types implementing error.
 //
 // t: Type to check.
 //
-// Returns true if type is effectively 'error'.
+// Returns true if type is effectively 'error' or implements error.
 func isErrorType(t types.Type) bool {
-	return t.String() == "error" || t.String() == "builtin.error" ||
-		types.Identical(t, types.Universe.Lookup("error").Type())
+	if t == nil {
+		return false
+	}
+	if t.String() == "error" || t.String() == "builtin.error" ||
+		types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	return types.Implements(t, errorType)
 }
 
 // isBlankIdentifier checks for "_".

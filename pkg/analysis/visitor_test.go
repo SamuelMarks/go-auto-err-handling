@@ -340,7 +340,7 @@ func main() {
 	// Since it's in package "main", the symbol resolution should be "main.localFail".
 	flt := filter.New(nil, []string{"localvar.localFail"})
 
-	points, err := Detect(pkgs, flt, false)
+	points, err := Detect(pkgs, flt, true)
 	if err != nil {
 		t.Fatalf("Detect error: %v", err)
 	}

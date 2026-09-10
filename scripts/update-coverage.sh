@@ -46,7 +46,7 @@ ensure_badge_line() {
   local url="$3"
   local line="[![${label}](${url})](${badge_link})"
 
-  if ! grep -q "img.shields.io/badge/${slug}-" README.md; then
+  if ! grep -Eq "img\.shields\.io/badge/(%25%20)?${slug}-" README.md; then
     if grep -q "\[!\[go test\]" README.md; then
       awk -v line="$line" '
         { print }
@@ -69,7 +69,7 @@ update_badge_url() {
   local encoded_value="${value//%/%25}"
   local full="${slug}-${encoded_value}-${color}"
 
-  perl -0pi -e "s|img\.shields\.io/badge/${slug}-[^)]+|img.shields.io/badge/${full}|g" README.md
+  perl -0pi -e "s|img\.shields\.io/badge/(?:%25%20)?${slug}-[^)]+|img.shields.io/badge/${full}|g" README.md
 }
 
 test_value="${test_pct}%"

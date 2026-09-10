@@ -7,12 +7,14 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
+	"io"
 	"log"
 	"os"
 	"sort"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/analysis"
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/filter"
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/loader"
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/report"
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/rewrite"
 	"github.com/dave/dst"
@@ -73,6 +75,45 @@ type Options struct {
 	// ErrorTemplate template for return statements.
 	ErrorTemplate string
 
+	// Blank enables checking for errors assigned to blank identifier.
+	Blank bool
+
+	// Asserts enables checking for ignored type assertion results.
+	Asserts bool
+
+	// IgnoreTests disables checking of _test.go files.
+	IgnoreTests bool
+
+	// IgnoreGenerated disables checking of files with generated code headers.
+	IgnoreGenerated bool
+
+	// Exclude specifies path to file containing list of functions to exclude.
+	Exclude string
+
+	// ExcludeOnly specifies that only exclusions from the exclude file should be used.
+	ExcludeOnly bool
+
+	// Tags specifies build tags to include.
+	Tags []string
+
+	// Mod specifies module download mode (readonly or vendor).
+	Mod string
+
+	// AbsPath specifies printing absolute paths to files in reports.
+	AbsPath bool
+
+	// Verbose specifies printing verbose output with selector names.
+	Verbose bool
+
+	// Ignore specifies legacy comma-separated pkg:regex pairs.
+	Ignore string
+
+	// IgnorePkg specifies legacy comma-separated list of package paths to ignore.
+	IgnorePkg string
+
+	// Stdout writer for diagnostic output in check mode.
+	Stdout io.Writer
+
 	// Reporter collects statistics.
 	Reporter *report.Reporter
 }
@@ -102,7 +143,20 @@ func Run(opts Options) error {
 			log.Printf("%s Loading packages...", prefix)
 		}
 
-		pkgs, err := loadPackagesFn(opts.Paths, ".", opts.Recursive)
+		var pkgs []*packages.Package
+		var err error
+		if len(opts.Tags) > 0 || opts.Mod != "" || opts.IgnoreTests {
+			pkgs, err = loadPackagesWithOptionsFn(loader.LoadOptions{
+				Patterns:    opts.Paths,
+				Dir:         ".",
+				Recursive:   opts.Recursive,
+				Tags:        opts.Tags,
+				Mod:         opts.Mod,
+				IgnoreTests: opts.IgnoreTests,
+			})
+		} else {
+			pkgs, err = loadPackagesFn(opts.Paths, ".", opts.Recursive)
+		}
 		if err != nil {
 			return fmt.Errorf("load failed: %w", err)
 		}
@@ -113,14 +167,46 @@ func Run(opts Options) error {
 		}
 
 		globs := opts.ExcludeSymbolGlob
-		if opts.UseDefaultExclusions {
+		var exactSymbols []string
+		if !opts.ExcludeOnly && opts.UseDefaultExclusions {
+			exactSymbols = append(exactSymbols, filter.GetDefaultExcludedSymbols()...)
 			globs = append(globs, filter.GetDefaults()...)
 		}
 
+		if opts.Exclude != "" {
+			fileExcludes, err := filter.ReadExcludes(opts.Exclude)
+			if err != nil {
+				return fmt.Errorf("failed to read excludes file: %w", err)
+			}
+			exactSymbols = append(exactSymbols, fileExcludes...)
+		}
+
 		flt := filter.New(opts.ExcludeGlob, globs)
+		flt.SetExactSymbols(exactSymbols)
+		flt.SetIgnoreGenerated(opts.IgnoreGenerated)
+		flt.SetIgnoreTests(opts.IgnoreTests)
+
+		if opts.Ignore != "" || opts.IgnorePkg != "" {
+			ignoreMap, err := filter.ParseIgnorePackages(opts.Ignore, opts.IgnorePkg)
+			if err != nil {
+				return fmt.Errorf("failed to parse ignore packages: %w", err)
+			}
+			flt.SetIgnorePackages(ignoreMap)
+		}
+
 		registry := newInterfaceRegistryFn(pkgs)
 
-		points, err := detectFn(pkgs, flt, opts.DryRun)
+		var points []analysis.InjectionPoint
+		if opts.Blank || opts.Asserts {
+			points, err = detectWithOptionsFn(pkgs, analysis.DetectOptions{
+				Filter:       flt,
+				Debug:        opts.DryRun || opts.Verbose,
+				CheckBlank:   opts.Blank,
+				CheckAsserts: opts.Asserts,
+			})
+		} else {
+			points, err = detectFn(pkgs, flt, opts.DryRun)
+		}
 		if err != nil {
 			return fmt.Errorf("analysis failed: %w", err)
 		}
@@ -128,6 +214,7 @@ func Run(opts Options) error {
 		if opts.Check {
 			if len(points) > 0 {
 				log.Printf("[FAIL] Found %d unhandled errors.", len(points))
+				report.FormatErrors(opts.Stdout, pkgs, points, opts.AbsPath, opts.Verbose)
 				return fmt.Errorf("check failed: %d unhandled errors found", len(points))
 			}
 			log.Println("[PASS] No unhandled errors.")
@@ -432,6 +519,12 @@ func isThirdParty(p analysis.InjectionPoint) bool {
 	return obj.Pkg().Path() != p.Pkg.Types.Path()
 }
 
+var errorInterface *types.Interface
+
+func init() {
+	errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+}
+
 func hasErrorReturn(sig *types.Signature) bool {
 	if sig == nil {
 		return false
@@ -440,12 +533,23 @@ func hasErrorReturn(sig *types.Signature) bool {
 	if res.Len() == 0 {
 		return false
 	}
-	last := res.At(res.Len() - 1)
-	return isError(last.Type())
+	for i := 0; i < res.Len(); i++ {
+		if isError(res.At(i).Type()) {
+			return true
+		}
+	}
+	return false
 }
 
 func isError(t types.Type) bool {
-	return t.String() == "error" || t.String() == "builtin.error"
+	if t == nil {
+		return false
+	}
+	if t.String() == "error" || t.String() == "builtin.error" ||
+		types.Identical(t, types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	return types.Implements(t, errorInterface)
 }
 
 // formatAST formats the AST node and runs import processing.

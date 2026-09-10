@@ -188,6 +188,7 @@ func resolveNodeContext(ctx fileContext, pos token.Pos) (InjectionPoint, bool) {
 		Pkg:    ctx.pkg,
 		File:   ctx.file,
 		Call:   call,
+		Kind:   KindCall,
 		Stmt:   stmt,
 		Assign: assign,
 		Pos:    call.Pos(), // Use call position for consistency

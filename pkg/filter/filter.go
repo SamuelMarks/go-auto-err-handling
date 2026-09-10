@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // generatedCodeRegexp matches the standard header line for generated files.
@@ -16,10 +18,15 @@ import (
 var generatedCodeRegexp = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 
 // Filter determines whether specific files or symbols should be excluded from analysis.
-// It uses glob patterns for file paths and symbol names, and inspects file headers for generated code markers.
+// It uses glob patterns for file paths and symbol names, inspects file headers for generated code markers,
+// and supports exact symbol matching and argument-aware exclusion rules.
 type Filter struct {
-	fileGlobs   []string
-	symbolGlobs []string
+	fileGlobs       []string
+	symbolGlobs     []string
+	exactSymbols    map[string]bool
+	ignorePackages  map[string]*regexp.Regexp
+	ignoreGenerated bool
+	ignoreTests     bool
 }
 
 // New creates a new Filter with the provided glob patterns.
@@ -28,18 +35,63 @@ type Filter struct {
 // symbolGlobs: A list of patterns to match against fully qualified symbol names (e.g., "fmt.*", "github.com/pkg/errors.Wrap").
 func New(fileGlobs, symbolGlobs []string) *Filter {
 	return &Filter{
-		fileGlobs:   fileGlobs,
-		symbolGlobs: symbolGlobs,
+		fileGlobs:       fileGlobs,
+		symbolGlobs:     symbolGlobs,
+		exactSymbols:    make(map[string]bool),
+		ignorePackages:  make(map[string]*regexp.Regexp),
+		ignoreGenerated: true,
+		ignoreTests:     false,
 	}
+}
+
+// SetExactSymbols configures exact symbol patterns to exclude from checking.
+//
+// symbols: A slice of symbol patterns (e.g., "fmt.Printf", "(*bytes.Buffer).Write", "fmt.Fprintf(os.Stderr)").
+func (f *Filter) SetExactSymbols(symbols []string) {
+	f.exactSymbols = make(map[string]bool, len(symbols))
+	for _, s := range symbols {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			f.exactSymbols[s] = true
+		}
+	}
+}
+
+// SetIgnorePackages configures package-level regular expressions for exclusions.
+//
+// ignoreMap: Map of package paths to compiled regular expressions.
+func (f *Filter) SetIgnorePackages(ignoreMap map[string]*regexp.Regexp) {
+	if ignoreMap == nil {
+		f.ignorePackages = make(map[string]*regexp.Regexp)
+		return
+	}
+	f.ignorePackages = ignoreMap
+}
+
+// SetIgnoreGenerated configures whether files with generated code headers should be ignored.
+//
+// ignore: True to ignore generated files.
+func (f *Filter) SetIgnoreGenerated(ignore bool) {
+	f.ignoreGenerated = ignore
+}
+
+// SetIgnoreTests configures whether test files (*_test.go) should be ignored.
+//
+// ignore: True to ignore test files.
+func (f *Filter) SetIgnoreTests(ignore bool) {
+	f.ignoreTests = ignore
 }
 
 // MatchesFile checks if the file corresponding to the provided token.Pos is excluded.
 // It excludes files if:
 // 1. The filename matches a configured exclude glob.
-// 2. The file content contains a standard "Code generated ... DO NOT EDIT." header in the first 20 lines.
+// 2. The file is a test file (*_test.go) and ignoreTests is enabled.
+// 3. The file content contains a standard "Code generated ... DO NOT EDIT." header (if ignoreGenerated is enabled).
 //
 // fset: The file set containing the position.
 // pos: The position within the file to check.
+//
+// Returns true if the file is excluded, and any error encountered while inspecting the file.
 func (f *Filter) MatchesFile(fset *token.FileSet, pos token.Pos) (bool, error) {
 	if fset == nil || !pos.IsValid() {
 		return false, nil
@@ -57,14 +109,20 @@ func (f *Filter) MatchesFile(fset *token.FileSet, pos token.Pos) (bool, error) {
 		return true, nil
 	}
 
-	// 2. Check Generated Header
-	// We check for error from read to bubble it up, ensuring robust failure handling if permissions deny.
-	isGen, err := isGeneratedFile(path)
-	if err != nil {
-		return false, err
-	}
-	if isGen {
+	// 2. Check Test Files
+	if f.ignoreTests && strings.HasSuffix(path, "_test.go") {
 		return true, nil
+	}
+
+	// 3. Check Generated Header
+	if f.ignoreGenerated {
+		isGen, err := isGeneratedFile(path)
+		if err != nil {
+			return false, err
+		}
+		if isGen {
+			return true, nil
+		}
 	}
 
 	return false, nil
@@ -94,8 +152,6 @@ func (f *Filter) matchesGlob(path string) bool {
 func isGeneratedFile(path string) (b bool, err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		// If we can't open it (e.g. doesn't exist or no permission), we return error.
-		// Caller decides if this is a skip or a failure.
 		return false, err
 	}
 	defer func() {
@@ -103,7 +159,6 @@ func isGeneratedFile(path string) (b bool, err error) {
 	}()
 
 	scanner := bufio.NewScanner(file)
-	// Limit check to header (standard convention says it appears near top)
 	const maxLines = 20
 	count := 0
 	for scanner.Scan() && count < maxLines {
@@ -123,6 +178,8 @@ func isGeneratedFile(path string) (b bool, err error) {
 // It constructs the fully qualified name (<package-path>.<function-name>) and checks against symbol globs.
 //
 // fn: The function object to check.
+//
+// Returns true if the function matches configured symbol globs.
 func (f *Filter) MatchesSymbol(fn *types.Func) bool {
 	if fn == nil {
 		return false
@@ -130,7 +187,7 @@ func (f *Filter) MatchesSymbol(fn *types.Func) bool {
 
 	pkgName := ""
 	if fn.Pkg() != nil {
-		pkgName = fn.Pkg().Path()
+		pkgName = nonVendoredPkgPath(fn.Pkg().Path())
 	}
 
 	fullName := fn.Name()
@@ -146,4 +203,159 @@ func (f *Filter) MatchesSymbol(fn *types.Func) bool {
 	}
 
 	return false
+}
+
+// MatchesCall determines if a function or method call expression matches exclusion criteria.
+// It checks symbol globs, exact symbols, embedded interface method definitions,
+// first-argument restrictions (e.g., fmt.Fprintf(os.Stderr)), and package regexes.
+//
+// info: Type information containing object and selection mappings.
+// call: The call expression to evaluate.
+//
+// Returns true if the call should be excluded.
+func (f *Filter) MatchesCall(info *types.Info, call *ast.CallExpr) bool {
+	if info == nil || call == nil {
+		return false
+	}
+
+	sel, fn, hasSel := f.selectorAndFunc(info, call)
+	if fn != nil {
+		if f.matchesPackageIgnore(fn) {
+			return true
+		}
+		if f.MatchesSymbol(fn) {
+			return true
+		}
+	}
+
+	names := f.namesForExcludeCheck(info, call, sel, fn, hasSel)
+	if len(names) == 0 {
+		return false
+	}
+
+	var arg0 string
+	if len(call.Args) > 0 {
+		arg0 = f.argName(info, call.Args[0])
+	}
+
+	for _, name := range names {
+		if f.exactSymbols[name] {
+			return true
+		}
+		if arg0 != "" && f.exactSymbols[name+"("+arg0+")"] {
+			return true
+		}
+		for _, pattern := range f.symbolGlobs {
+			matched, err := filepath.Match(pattern, name)
+			if err == nil && matched {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (f *Filter) selectorAndFunc(info *types.Info, call *ast.CallExpr) (*ast.SelectorExpr, *types.Func, bool) {
+	fun := baseCallExpr(call.Fun)
+	sel, isSel := fun.(*ast.SelectorExpr)
+	if isSel {
+		if obj := info.ObjectOf(sel.Sel); obj != nil {
+			if fn, ok := obj.(*types.Func); ok {
+				return sel, fn, true
+			}
+		}
+	} else if id, isId := fun.(*ast.Ident); isId {
+		if obj := info.ObjectOf(id); obj != nil {
+			if fn, ok := obj.(*types.Func); ok {
+				return nil, fn, false
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+func (f *Filter) namesForExcludeCheck(info *types.Info, call *ast.CallExpr, sel *ast.SelectorExpr, fn *types.Func, hasSel bool) []string {
+	name := f.fullName(info, call, sel, fn)
+	if name == "" {
+		return nil
+	}
+
+	if !hasSel {
+		return []string{name}
+	}
+
+	selection, ok := info.Selections[sel]
+	if !ok {
+		return []string{name}
+	}
+
+	ts, ok := walkThroughEmbeddedInterfaces(selection)
+	if !ok {
+		return []string{name}
+	}
+
+	result := make([]string, len(ts))
+	for i, t := range ts {
+		result[i] = fmt.Sprintf("(%s).%s", t.String(), fn.Name())
+	}
+	return result
+}
+
+func (f *Filter) fullName(info *types.Info, call *ast.CallExpr, sel *ast.SelectorExpr, fn *types.Func) string {
+	if fn == nil {
+		return ""
+	}
+	return fn.FullName()
+}
+
+func (f *Filter) argName(info *types.Info, expr ast.Expr) string {
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if obj := info.ObjectOf(sel.Sel); obj != nil {
+			if vr, ok := obj.(*types.Var); ok && vr.Pkg() != nil && vr.Pkg().Name() == "os" && (vr.Name() == "Stderr" || vr.Name() == "Stdout") {
+				return "os." + vr.Name()
+			}
+		}
+	}
+	t := info.TypeOf(expr)
+	if t == nil {
+		return ""
+	}
+	return t.String()
+}
+
+func (f *Filter) matchesPackageIgnore(fn *types.Func) bool {
+	if len(f.ignorePackages) == 0 || fn.Pkg() == nil {
+		return false
+	}
+	pkgPath := nonVendoredPkgPath(fn.Pkg().Path())
+	if re, ok := f.ignorePackages[pkgPath]; ok {
+		if re == nil || re.MatchString(fn.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
+func baseCallExpr(fun ast.Expr) ast.Expr {
+	for {
+		switch f := fun.(type) {
+		case *ast.IndexExpr:
+			fun = f.X
+		case *ast.IndexListExpr:
+			fun = f.X
+		case *ast.ParenExpr:
+			fun = f.X
+		default:
+			return fun
+		}
+	}
+}
+
+func nonVendoredPkgPath(pkgPath string) string {
+	lastVendorIndex := strings.LastIndex(pkgPath, "/vendor/")
+	if lastVendorIndex == -1 {
+		return pkgPath
+	}
+	return pkgPath[lastVendorIndex+len("/vendor/"):]
 }

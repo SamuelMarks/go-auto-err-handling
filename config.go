@@ -70,6 +70,42 @@ type Config struct {
 	// ErrorTemplate template for return statements.
 	ErrorTemplate string `name:"error-template" help:"Template for return (e.g. '{return-zero}, err')." default:"{return-zero}, err"`
 
+	// Blank enables checking for errors assigned to blank identifier.
+	Blank bool `name:"blank" help:"If true, check for errors assigned to blank identifier." default:"false"`
+
+	// Asserts enables checking for ignored type assertion results.
+	Asserts bool `name:"asserts" help:"If true, check for ignored type assertion results." default:"false"`
+
+	// IgnoreTests disables checking of _test.go files.
+	IgnoreTests bool `name:"ignoretests" help:"If true, checking of _test.go files is disabled." default:"false"`
+
+	// IgnoreGenerated disables checking of files with generated code headers.
+	IgnoreGenerated bool `name:"ignoregenerated" help:"If true, checking of files with generated code is disabled." default:"false"`
+
+	// Exclude specifies path to file containing list of functions to exclude.
+	Exclude string `name:"exclude" help:"Path to file containing list of functions to exclude from checking."`
+
+	// ExcludeOnly specifies that only exclusions from the exclude file should be used.
+	ExcludeOnly bool `name:"excludeonly" help:"Use only excludes from --exclude file, disabling default excludes." default:"false"`
+
+	// Tags specifies build tags to include.
+	Tags string `name:"tags" help:"Space- or comma-separated list of build tags to include."`
+
+	// Mod specifies module download mode.
+	Mod string `name:"mod" help:"Module download mode (readonly or vendor)."`
+
+	// AbsPath specifies printing absolute paths to files in reports.
+	AbsPath bool `name:"abspath" help:"Print absolute paths to files." default:"false"`
+
+	// Verbose specifies printing verbose output with selector names.
+	Verbose bool `name:"verbose" help:"Produce more verbose logging and output." default:"false"`
+
+	// Ignore specifies legacy comma-separated pkg:regex pairs.
+	Ignore string `name:"ignore" help:"Comma-separated list of pkg:regex pairs to ignore."`
+
+	// IgnorePkg specifies legacy comma-separated list of package paths to ignore.
+	IgnorePkg string `name:"ignorepkg" help:"Comma-separated list of package paths to ignore."`
+
 	// Get the version of the package, defaults to `dev`
 	Version kong.VersionFlag `name:"version" help:"Print version information and exit."`
 }
