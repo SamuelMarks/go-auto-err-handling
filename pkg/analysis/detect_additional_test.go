@@ -1,0 +1,192 @@
+package analysis
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/filter"
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/loader"
+	"golang.org/x/tools/go/packages"
+)
+
+// TestDetect_StandaloneTypeAssertions verifies standalone type assertions across
+// arbitrary AST contexts (call args, return statements, binary expressions, indexing, composite literals).
+func TestDetect_StandaloneTypeAssertions(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/standaloneassert\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	src := []byte(`package main
+
+func takeString(s string) {}
+
+func returnAssert(i interface{}) string {
+	return i.(string) // 1. Standalone in return
+}
+
+func main() {
+	var i interface{} = "hello"
+	var num interface{} = 42
+
+	takeString(i.(string)) // 2. Standalone in call argument
+
+	_ = 10 + num.(int) // 3. Standalone in binary expression
+
+	arr := []string{"a", "b"}
+	_ = arr[num.(int)] // 4. Standalone in slice indexing
+
+	_ = []string{i.(string)} // 5. Standalone in composite literal
+
+	// Multi-assignment in var spec
+	var x, y interface{} = 1, "test"
+	var a, b = x.(int), y.(string) // 6 & 7. Multi-var type assertions
+	_, _ = a, b
+}
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("failed to load packages: %v", err)
+	}
+
+	points, err := DetectWithOptions(pkgs, DetectOptions{
+		CheckBlank:   true,
+		CheckAsserts: true,
+	})
+	if err != nil {
+		t.Fatalf("detect failed: %v", err)
+	}
+
+	if len(points) != 7 {
+		t.Fatalf("expected 7 standalone assert points, got %d", len(points))
+	}
+	for _, pt := range points {
+		if pt.Kind != KindTypeAssert {
+			t.Errorf("expected KindTypeAssert, got %v", pt.Kind)
+		}
+	}
+}
+
+// TestDetect_CustomErrorTypesAndGenerics verifies custom concrete, pointer, interface error types,
+// and generic function calls with type arguments.
+func TestDetect_CustomErrorTypesAndGenerics(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/customerrors\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	src := []byte(`package main
+
+type ValueErr string
+
+func (v ValueErr) Error() string { return string(v) }
+
+type PointerErr struct{ msg string }
+
+func (p *PointerErr) Error() string { return p.msg }
+
+type EmbeddedErr interface {
+	error
+	Custom()
+}
+
+func failValue() ValueErr { return ValueErr("fail") }
+func failPointer() *PointerErr { return &PointerErr{msg: "fail"} }
+func failTuple() (int, ValueErr, string) { return 0, ValueErr("fail"), "" }
+func genericFail[T any](val T) error { return nil }
+
+func main() {
+	failValue()   // 1. Concrete error return
+	failPointer() // 2. Pointer error return
+
+	_, _, _ = failTuple() // 3. Custom error in middle of tuple with blanks
+
+	genericFail[int](123) // 4. Generic call with type args
+
+	// Map and slice function calls
+	fns := map[string]func() error{
+		"f": func() error { return nil },
+	}
+	fns["f"]() // 5. Map index call
+
+	fnSlice := []func() error{
+		func() error { return nil },
+	}
+	fnSlice[0]() // 6. Slice index call
+
+	// Parenthesized call
+	(failValue)() // 7. Paren call
+}
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("failed to load packages: %v", err)
+	}
+
+	points, err := DetectWithOptions(pkgs, DetectOptions{
+		CheckBlank:   true,
+		CheckAsserts: false,
+	})
+	if err != nil {
+		t.Fatalf("detect failed: %v", err)
+	}
+
+	if len(points) != 7 {
+		t.Fatalf("expected 7 error points, got %d", len(points))
+	}
+}
+
+// TestFindEnclosingStmtEdgeCases tests nil and invalid pos in findEnclosingStmt.
+func TestFindEnclosingStmtEdgeCases(t *testing.T) {
+	if s := findEnclosingStmt(nil, 0); s != nil {
+		t.Errorf("expected nil for nil file, got %v", s)
+	}
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := findEnclosingStmt(f, token.NoPos); s != nil {
+		t.Errorf("expected nil for NoPos, got %v", s)
+	}
+	if s := findEnclosingStmt(f, f.Package); s != nil {
+		t.Errorf("expected nil for package clause pos, got %v", s)
+	}
+}
+
+// TestShouldIncludePos_DebugGeneratedFile tests debug logging when file is skipped due to generated comments.
+func TestShouldIncludePos_DebugGeneratedFile(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "gen.go", "// Code generated by protoc. DO NOT EDIT.\npackage main\n", parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	flt := filter.New(nil, nil)
+	flt.SetIgnoreGenerated(true)
+
+	pkg := &packages.Package{
+		Fset: fset,
+	}
+
+	cmap := ast.NewCommentMap(fset, f, f.Comments)
+	included := shouldIncludePos(pkg, f, f.Package, nil, nil, cmap, flt, true)
+	if included {
+		t.Error("expected generated file to not be included")
+	}
+}

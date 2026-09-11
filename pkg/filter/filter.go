@@ -256,6 +256,12 @@ func (f *Filter) MatchesCall(info *types.Info, call *ast.CallExpr) bool {
 	return false
 }
 
+// selectorAndFunc extracts the selector expression and corresponding types.Func from a call expression.
+//
+// info: Type information.
+// call: The call expression.
+//
+// Returns the SelectorExpr (if any), the types.Func (if resolved), and whether the call was a selector expression.
 func (f *Filter) selectorAndFunc(info *types.Info, call *ast.CallExpr) (*ast.SelectorExpr, *types.Func, bool) {
 	fun := baseCallExpr(call.Fun)
 	sel, isSel := fun.(*ast.SelectorExpr)
@@ -275,6 +281,15 @@ func (f *Filter) selectorAndFunc(info *types.Info, call *ast.CallExpr) (*ast.Sel
 	return nil, nil, false
 }
 
+// namesForExcludeCheck builds candidate symbol names for exclude matching, including concrete receiver names and embedded interface names.
+//
+// info: Type information.
+// call: The call expression.
+// sel: The selector expression (if any).
+// fn: The resolved function or method.
+// hasSel: True if the call is a selector expression.
+//
+// Returns a slice of candidate symbol strings to check against exclusions.
 func (f *Filter) namesForExcludeCheck(info *types.Info, call *ast.CallExpr, sel *ast.SelectorExpr, fn *types.Func, hasSel bool) []string {
 	name := f.fullName(info, call, sel, fn)
 	if name == "" {
@@ -295,13 +310,34 @@ func (f *Filter) namesForExcludeCheck(info *types.Info, call *ast.CallExpr, sel 
 		return []string{name}
 	}
 
-	result := make([]string, len(ts))
-	for i, t := range ts {
-		result[i] = fmt.Sprintf("(%s).%s", t.String(), fn.Name())
+	seen := make(map[string]bool)
+	var result []string
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			result = append(result, s)
+		}
+	}
+
+	if selection.Recv() != nil {
+		add(fmt.Sprintf("(%s).%s", selection.Recv().String(), fn.Name()))
+	}
+	add(name)
+
+	for _, t := range ts {
+		add(fmt.Sprintf("(%s).%s", t.String(), fn.Name()))
 	}
 	return result
 }
 
+// fullName returns the fully-qualified name of the function or method.
+//
+// info: Type information.
+// call: The call expression.
+// sel: The selector expression.
+// fn: The resolved function or method.
+//
+// Returns the fully-qualified symbol name, or empty string if nil.
 func (f *Filter) fullName(info *types.Info, call *ast.CallExpr, sel *ast.SelectorExpr, fn *types.Func) string {
 	if fn == nil {
 		return ""
@@ -309,9 +345,21 @@ func (f *Filter) fullName(info *types.Info, call *ast.CallExpr, sel *ast.Selecto
 	return fn.FullName()
 }
 
+// argName formats the first argument of a call for argument-matching exclusions (e.g., os.Stderr, os.Stdout).
+//
+// info: Type information.
+// expr: The argument expression.
+//
+// Returns a string representation of the argument type or variable name.
 func (f *Filter) argName(info *types.Info, expr ast.Expr) string {
 	if sel, ok := expr.(*ast.SelectorExpr); ok {
 		if obj := info.ObjectOf(sel.Sel); obj != nil {
+			if vr, ok := obj.(*types.Var); ok && vr.Pkg() != nil && vr.Pkg().Name() == "os" && (vr.Name() == "Stderr" || vr.Name() == "Stdout") {
+				return "os." + vr.Name()
+			}
+		}
+	} else if id, ok := expr.(*ast.Ident); ok {
+		if obj := info.ObjectOf(id); obj != nil {
 			if vr, ok := obj.(*types.Var); ok && vr.Pkg() != nil && vr.Pkg().Name() == "os" && (vr.Name() == "Stderr" || vr.Name() == "Stdout") {
 				return "os." + vr.Name()
 			}
@@ -324,8 +372,21 @@ func (f *Filter) argName(info *types.Info, expr ast.Expr) string {
 	return t.String()
 }
 
+// matchesPackageIgnore checks whether a function matches legacy -ignore or -ignorepkg rules.
+//
+// fn: The function to test.
+//
+// Returns true if the function's package or name matches an ignore rule.
 func (f *Filter) matchesPackageIgnore(fn *types.Func) bool {
-	if len(f.ignorePackages) == 0 || fn.Pkg() == nil {
+	if len(f.ignorePackages) == 0 || fn == nil {
+		return false
+	}
+	if re, ok := f.ignorePackages[""]; ok && re != nil {
+		if re.MatchString(fn.Name()) {
+			return true
+		}
+	}
+	if fn.Pkg() == nil {
 		return false
 	}
 	pkgPath := nonVendoredPkgPath(fn.Pkg().Path())
@@ -337,7 +398,33 @@ func (f *Filter) matchesPackageIgnore(fn *types.Func) bool {
 	return false
 }
 
-func baseCallExpr(fun ast.Expr) ast.Expr {
+// MatchesASTFile checks if an AST file matches filter criteria such as generated code.
+//
+// file: The parsed AST file.
+//
+// Returns true if the file should be skipped.
+func (f *Filter) MatchesASTFile(file *ast.File) bool {
+	if file == nil {
+		return false
+	}
+	if f.ignoreGenerated {
+		for _, cg := range file.Comments {
+			for _, comment := range cg.List {
+				if generatedCodeRegexp.MatchString(comment.Text) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// BaseCallExpr unwraps generics index expressions and parentheses to locate the underlying callable expression.
+//
+// fun: The callable expression to unwrap.
+//
+// Returns the root unindexed and unparenthesized expression.
+func BaseCallExpr(fun ast.Expr) ast.Expr {
 	for {
 		switch f := fun.(type) {
 		case *ast.IndexExpr:
@@ -352,6 +439,16 @@ func baseCallExpr(fun ast.Expr) ast.Expr {
 	}
 }
 
+// baseCallExpr is an unexported alias for BaseCallExpr.
+func baseCallExpr(fun ast.Expr) ast.Expr {
+	return BaseCallExpr(fun)
+}
+
+// nonVendoredPkgPath removes any leading vendor directory prefix from a package import path.
+//
+// pkgPath: The raw package import path.
+//
+// Returns the normalized, unvendored package path.
 func nonVendoredPkgPath(pkgPath string) string {
 	lastVendorIndex := strings.LastIndex(pkgPath, "/vendor/")
 	if lastVendorIndex == -1 {

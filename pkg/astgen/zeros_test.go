@@ -274,7 +274,10 @@ func TestZeroExpr_SoftInit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run("AST_"+tt.name, func(t *testing.T) {
-			expr, _ := ZeroExpr(tt.inputType, ctx)
+			expr, err := ZeroExpr(tt.inputType, ctx)
+			if err != nil {
+				t.Fatalf("ZeroExpr failed: %v", err)
+			}
 			var buf bytes.Buffer
 			printer.Fprint(&buf, token.NewFileSet(), expr)
 			if normalize(buf.String()) != normalize(tt.expected) {
@@ -282,7 +285,10 @@ func TestZeroExpr_SoftInit(t *testing.T) {
 			}
 		})
 		t.Run("DST_"+tt.name, func(t *testing.T) {
-			expr, _ := ZeroExprDST(tt.inputType, ctx)
+			expr, err := ZeroExprDST(tt.inputType, ctx)
+			if err != nil {
+				t.Fatalf("ZeroExprDST failed: %v", err)
+			}
 			got := renderDstNode(t, expr)
 			if normalize(got) != normalize(tt.expected) {
 				t.Errorf("DST SoftInit mismatch. Got %q", got)
@@ -309,7 +315,10 @@ func TestZeroExpr_CompositeWithQualifier(t *testing.T) {
 	expected := "baz.Bar{}"
 
 	// AST
-	exprAST, _ := ZeroExpr(named, ctx)
+	exprAST, err := ZeroExpr(named, ctx)
+	if err != nil {
+		t.Fatalf("ZeroExpr failed: %v", err)
+	}
 	var buf bytes.Buffer
 	printer.Fprint(&buf, token.NewFileSet(), exprAST)
 	if buf.String() != expected {
@@ -317,7 +326,10 @@ func TestZeroExpr_CompositeWithQualifier(t *testing.T) {
 	}
 
 	// DST
-	exprDST, _ := ZeroExprDST(named, ctx)
+	exprDST, err := ZeroExprDST(named, ctx)
+	if err != nil {
+		t.Fatalf("ZeroExprDST failed: %v", err)
+	}
 	gotDST := renderDstNode(t, exprDST)
 	if normalize(gotDST) != normalize(expected) {
 		t.Errorf("DST Qualifier failed. Got %s", gotDST)

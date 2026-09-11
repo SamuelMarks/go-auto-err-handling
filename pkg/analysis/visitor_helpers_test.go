@@ -283,3 +283,51 @@ func findStmtContainingCall(file *ast.File, target *ast.CallExpr) ast.Stmt {
 	})
 	return stmt
 }
+
+func TestDetectWithOptions_NoPosCall(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\nfunc main() {}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	callNoLparen := &ast.CallExpr{
+		Fun:    ast.NewIdent("fail"),
+		Lparen: token.NoPos,
+	}
+	f.Decls = append(f.Decls, &ast.FuncDecl{
+		Name: ast.NewIdent("run"),
+		Type: &ast.FuncType{},
+		Body: &ast.BlockStmt{
+			List: []ast.Stmt{
+				&ast.ExprStmt{X: callNoLparen},
+			},
+		},
+	})
+
+	errType := types.Universe.Lookup("error").Type()
+	sig := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, nil, "", errType)), false)
+	fnObj := types.NewFunc(token.NoPos, nil, "fail", sig)
+	info := &types.Info{
+		Uses: map[*ast.Ident]types.Object{
+			callNoLparen.Fun.(*ast.Ident): fnObj,
+		},
+		Types: map[ast.Expr]types.TypeAndValue{
+			callNoLparen: {Type: errType},
+		},
+	}
+
+	pkg := &packages.Package{
+		Fset:      fset,
+		Syntax:    []*ast.File{f},
+		TypesInfo: info,
+	}
+
+	pts, err := DetectWithOptions([]*packages.Package{pkg}, DetectOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 point, got %d", len(pts))
+	}
+}

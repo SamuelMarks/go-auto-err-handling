@@ -15,7 +15,9 @@ import (
 func TestRun_Defaults(t *testing.T) {
 	// Setup
 	tmpDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\ngo 1.22\n"), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
 
 	src := `package main
 import "fmt" 
@@ -25,11 +27,22 @@ func run() error {
 } 
 func main() {} 
 `
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(src), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(src), 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer interface{}(func() { _ = os.Chdir(oldWd) }).(func())()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("failed to chdir: %v", err)
+	}
+	defer func() {
+		if chErr := os.Chdir(oldWd); chErr != nil {
+			t.Errorf("failed to restore working dir: %v", chErr)
+		}
+	}()
 
 	// 1. With Defaults (UseDefaultExclusions=true) -> fmt.Println should be ignored
 	optsDefault := Options{

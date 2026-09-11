@@ -414,8 +414,14 @@ func (i *Injector) liftCompositeLit(stmt dst.Stmt, entry targetEntry, astFile *a
 	if i.TestParam != "" {
 		handlerBlock = i.generateTerminalHandlerDST(errName, dstFile)
 	} else {
-		zeroExprs, _ := i.generateZeroReturns(point, astCtx.sig, astCtx.decl)
-		retExprs, imports, _ := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, funcName)
+		zeroExprs, err := i.generateZeroReturns(point, astCtx.sig, astCtx.decl)
+		if err != nil {
+			return nil, err
+		}
+		retExprs, imports, err := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, funcName)
+		if err != nil {
+			return nil, err
+		}
 		handlerBlock = &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: retExprs}}}
 		for _, imp := range imports {
 			i.addImportDST(dstFile, imp)
@@ -439,6 +445,14 @@ func (i *Injector) liftCompositeLit(stmt dst.Stmt, entry targetEntry, astFile *a
 	return result, nil
 }
 
+// tryLiftIf attempts to lift an unhandled error call embedded in an if condition or init statement.
+//
+// ifStmt: The DST if statement.
+// entry: The target entry representing the error call site.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+//
+// Returns true if lifted, the generated statements, and any error.
 func (i *Injector) tryLiftIf(ifStmt *dst.IfStmt, entry targetEntry, astFile *ast.File, dstFile *dst.File) (bool, []dst.Stmt, error) {
 	astIf, ok := entry.point.Stmt.(*ast.IfStmt)
 	if !ok || entry.point.Call == nil {
@@ -463,6 +477,14 @@ func (i *Injector) tryLiftIf(ifStmt *dst.IfStmt, entry targetEntry, astFile *ast
 	return false, nil, nil
 }
 
+// tryLiftSwitch attempts to lift an unhandled error call embedded in a switch statement tag or init statement.
+//
+// swStmt: The DST switch statement.
+// entry: The target entry representing the error call site.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+//
+// Returns true if lifted, the generated statements, and any error.
 func (i *Injector) tryLiftSwitch(swStmt *dst.SwitchStmt, entry targetEntry, astFile *ast.File, dstFile *dst.File) (bool, []dst.Stmt, error) {
 	astSw, ok := entry.point.Stmt.(*ast.SwitchStmt)
 	if !ok || entry.point.Call == nil {
@@ -487,6 +509,14 @@ func (i *Injector) tryLiftSwitch(swStmt *dst.SwitchStmt, entry targetEntry, astF
 	return false, nil, nil
 }
 
+// tryLiftTypeSwitch attempts to lift an unhandled error call embedded in a type switch assignment or init statement.
+//
+// ts: The DST type switch statement.
+// entry: The target entry representing the error call site.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+//
+// Returns true if lifted, the generated statements, and any error.
 func (i *Injector) tryLiftTypeSwitch(ts *dst.TypeSwitchStmt, entry targetEntry, astFile *ast.File, dstFile *dst.File) (bool, []dst.Stmt, error) {
 	astTs, ok := entry.point.Stmt.(*ast.TypeSwitchStmt)
 	if !ok || entry.point.Call == nil {
@@ -561,6 +591,15 @@ func (i *Injector) LogFallback(dstFile *dst.File, astFile *ast.File, point analy
 	return applied, genErr
 }
 
+// liftControlInit lifts an init statement containing an unhandled error call outside of a control structure.
+//
+// controlStmt: The enclosing control statement (if/switch/type-switch).
+// initStmt: The init statement to lift.
+// entry: The target error site entry.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+//
+// Returns the slice of statements wrapping the lifted call and modified control statement.
 func (i *Injector) liftControlInit(controlStmt dst.Node, initStmt dst.Stmt, entry targetEntry, astFile *ast.File, dstFile *dst.File) ([]dst.Stmt, error) {
 	dstCall := entry.dstCall
 	if dstCall == nil {
@@ -596,6 +635,17 @@ func (i *Injector) liftControlInit(controlStmt dst.Node, initStmt dst.Stmt, entr
 	return []dst.Stmt{block}, nil
 }
 
+// liftControlExpr lifts an unhandled error call embedded in a condition/tag expression into a preceding statement block.
+//
+// controlStmt: The enclosing control statement.
+// expr: The embedded expression.
+// entry: The target error site entry.
+// varNameHint: Suggested variable name for value return.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+// setter: Callback setting the replaced expression on the control statement.
+//
+// Returns the slice of statements wrapping the assignment, check, and control statement.
 func (i *Injector) liftControlExpr(controlStmt dst.Node, expr dst.Expr, entry targetEntry, varNameHint string, astFile *ast.File, dstFile *dst.File, setter func(dst.Node, dst.Expr)) ([]dst.Stmt, error) {
 	astCtx := i.getEnclosingContext(entry.point)
 	scope := i.getScope(entry.point.Pos, entry.point.File)
@@ -676,6 +726,14 @@ func (i *Injector) liftControlExpr(controlStmt dst.Node, expr dst.Expr, entry ta
 	return []dst.Stmt{block}, nil
 }
 
+// liftTypeSwitchAssign lifts an unhandled error call embedded in a type switch assignment into a preceding statement block.
+//
+// ts: The type switch statement.
+// entry: The target error site entry.
+// astFile: The parsed AST file.
+// dstFile: The destination DST file.
+//
+// Returns the slice of statements wrapping the assignment, check, and type switch.
 func (i *Injector) liftTypeSwitchAssign(ts *dst.TypeSwitchStmt, entry targetEntry, astFile *ast.File, dstFile *dst.File) ([]dst.Stmt, error) {
 	dstCall := entry.dstCall
 	if dstCall == nil {
@@ -701,8 +759,14 @@ func (i *Injector) liftTypeSwitchAssign(ts *dst.TypeSwitchStmt, entry targetEntr
 			Body: i.generateTerminalHandlerDST(errName, dstFile),
 		}
 	} else {
-		zeroExprs, _ := i.generateZeroReturns(entry.point, astCtx.sig, astCtx.decl)
-		retExprs, imports, _ := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, i.resolveFuncName(entry.point))
+		zeroExprs, err := i.generateZeroReturns(entry.point, astCtx.sig, astCtx.decl)
+		if err != nil {
+			return nil, err
+		}
+		retExprs, imports, err := RenderTemplateDST(i.ErrorTemplate, zeroExprs, errName, i.resolveFuncName(entry.point))
+		if err != nil {
+			return nil, err
+		}
 		checkStmt = &dst.IfStmt{
 			Cond: &dst.BinaryExpr{X: dst.NewIdent(errName), Op: token.NEQ, Y: dst.NewIdent("nil")},
 			Body: &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: retExprs}}},
@@ -748,6 +812,11 @@ func (i *Injector) liftTypeSwitchAssign(ts *dst.TypeSwitchStmt, entry targetEntr
 	return []dst.Stmt{block}, nil
 }
 
+// replaceCursor replaces an AST/DST cursor node with multiple new statements.
+//
+// c: The AST/DST cursor.
+// oldNode: The statement being replaced.
+// newNodes: The new replacement statements.
 func (i *Injector) replaceCursor(c *dstutil.Cursor, oldNode dst.Stmt, newNodes []dst.Stmt) {
 	c.Replace(newNodes[0])
 	for k := len(newNodes) - 1; k > 0; k-- {
@@ -755,6 +824,10 @@ func (i *Injector) replaceCursor(c *dstutil.Cursor, oldNode dst.Stmt, newNodes [
 	}
 }
 
+// transferTrivia copies source node trivia and whitespace decorations onto generated replacement statements.
+//
+// src: The original source statement.
+// newStmts: The replacement statements receiving the trivia.
 func (i *Injector) transferTrivia(src dst.Stmt, newStmts []dst.Stmt) {
 	if len(newStmts) == 0 {
 		return
@@ -773,6 +846,18 @@ func (i *Injector) transferTrivia(src dst.Stmt, newStmts []dst.Stmt) {
 	}
 }
 
+// generateRewriteDST generates assignment and error checking statements in DST for an unhandled error call.
+//
+// point: The injection point.
+// dstStmt: The enclosing DST statement.
+// dstCall: The DST call expression.
+// sig: The enclosing function signature.
+// decl: The enclosing AST function declaration.
+// collapsed: Whether to combine assignment into if init.
+// isTail: Whether the call is in tail position.
+// dstFile: The destination DST file.
+//
+// Returns the slice of generated replacement statements, or an error.
 func (i *Injector) generateRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt, dstCall *dst.CallExpr, sig *types.Signature, decl *ast.FuncDecl, collapsed bool, isTail bool, dstFile *dst.File) ([]dst.Stmt, error) {
 	useSig := i.supportsErrorReturn(sig, decl)
 
@@ -859,6 +944,14 @@ func (i *Injector) generateRewriteDST(point analysis.InjectionPoint, dstStmt dst
 	return result, nil
 }
 
+// generateGoRewriteDST rewrites a go statement to execute the error-returning call inside an anonymous goroutine closure.
+//
+// point: The injection point.
+// goStmt: The original DST go statement.
+// dstCall: The DST call expression.
+// dstFile: The destination DST file.
+//
+// Returns the newly constructed DST go statement, or an error.
 func (i *Injector) generateGoRewriteDST(point analysis.InjectionPoint, goStmt *dst.GoStmt, dstCall *dst.CallExpr, dstFile *dst.File) (*dst.GoStmt, error) {
 	if dstCall == nil {
 		dstCall = dst.Clone(goStmt.Call).(*dst.CallExpr)
@@ -906,12 +999,23 @@ func (i *Injector) generateGoRewriteDST(point analysis.InjectionPoint, goStmt *d
 	}, nil
 }
 
+// generateTypeAssertRewriteDST rewrites an unchecked type assertion into a comma-ok check with error handling.
+//
+// point: The injection point for the type assertion.
+// dstStmt: The enclosing DST statement.
+// dstTA: The DST type assertion expression.
+// sig: The enclosing function signature.
+// decl: The enclosing AST function declaration.
+// dstFile: The destination DST file.
+//
+// Returns the slice of statements representing the safe type assertion and error handling, or an error.
 func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt, dstTA *dst.TypeAssertExpr, sig *types.Signature, decl *ast.FuncDecl, dstFile *dst.File) ([]dst.Stmt, error) {
 	scope := i.getScope(point.Pos, point.File)
 	okName := analysis.GenerateUniqueName(scope, "ok")
 	errName := analysis.GenerateUniqueName(scope, "err")
 
 	var assignStmt dst.Stmt
+	var trailingStmt dst.Stmt
 	switch s := dstStmt.(type) {
 	case *dst.AssignStmt:
 		clone := dst.Clone(s).(*dst.AssignStmt)
@@ -932,10 +1036,50 @@ func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, d
 		if dstTA != nil {
 			taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
 			astgen.ClearDecorations(taClone)
+			if s.X == dstTA {
+				assignStmt = &dst.AssignStmt{
+					Lhs: []dst.Expr{dst.NewIdent("_"), dst.NewIdent(okName)},
+					Tok: token.DEFINE,
+					Rhs: []dst.Expr{taClone},
+				}
+			} else {
+				valName := analysis.GenerateUniqueName(scope, "val")
+				assignStmt = &dst.AssignStmt{
+					Lhs: []dst.Expr{dst.NewIdent(valName), dst.NewIdent(okName)},
+					Tok: token.DEFINE,
+					Rhs: []dst.Expr{taClone},
+				}
+				trailingClone := dst.Clone(s).(*dst.ExprStmt)
+				astgen.ClearDecorations(trailingClone)
+				replaceDSTExpr(trailingClone, dstTA, dst.NewIdent(valName))
+				trailingStmt = trailingClone
+			}
+		}
+	case *dst.ReturnStmt:
+		if dstTA != nil {
+			taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
+			astgen.ClearDecorations(taClone)
+			valName := analysis.GenerateUniqueName(scope, "val")
 			assignStmt = &dst.AssignStmt{
-				Lhs: []dst.Expr{dst.NewIdent("_"), dst.NewIdent(okName)},
+				Lhs: []dst.Expr{dst.NewIdent(valName), dst.NewIdent(okName)},
 				Tok: token.DEFINE,
 				Rhs: []dst.Expr{taClone},
+			}
+			retClone := dst.Clone(s).(*dst.ReturnStmt)
+			astgen.ClearDecorations(retClone)
+			replaceDSTExpr(retClone, dstTA, dst.NewIdent(valName))
+			trailingStmt = retClone
+		}
+	case *dst.DeclStmt:
+		if gen, ok := s.Decl.(*dst.GenDecl); ok && gen.Tok == token.VAR && len(gen.Specs) > 0 {
+			if vspec, ok := gen.Specs[0].(*dst.ValueSpec); ok && len(vspec.Names) > 0 && dstTA != nil {
+				taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
+				astgen.ClearDecorations(taClone)
+				assignStmt = &dst.AssignStmt{
+					Lhs: []dst.Expr{dst.NewIdent(vspec.Names[0].Name), dst.NewIdent(okName)},
+					Tok: token.DEFINE,
+					Rhs: []dst.Expr{taClone},
+				}
 			}
 		}
 	}
@@ -1017,9 +1161,61 @@ func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, d
 		Body: handlerBlock,
 	}
 
-	return []dst.Stmt{assignStmt, checkStmt}, nil
+	result := []dst.Stmt{assignStmt, checkStmt}
+	if trailingStmt != nil {
+		result = append(result, trailingStmt)
+	}
+	return result, nil
 }
 
+// replaceDSTExpr replaces occurrences of target expression with replacement inside root.
+func replaceDSTExpr(root dst.Node, target dst.Expr, replacement dst.Expr) {
+	dst.Inspect(root, func(n dst.Node) bool {
+		switch node := n.(type) {
+		case *dst.CallExpr:
+			for i, arg := range node.Args {
+				if arg == target || isTargetAssert(arg, target) {
+					node.Args[i] = replacement
+					return false
+				}
+			}
+		case *dst.ReturnStmt:
+			for i, res := range node.Results {
+				if res == target || isTargetAssert(res, target) {
+					node.Results[i] = replacement
+					return false
+				}
+			}
+		}
+		return true
+	})
+}
+
+// isTargetAssert determines whether both expressions are type assertion expressions.
+//
+// expr: The candidate expression.
+// target: The target expression.
+//
+// Returns true if both are type assertions.
+func isTargetAssert(expr dst.Expr, target dst.Expr) bool {
+	if expr == nil || target == nil {
+		return false
+	}
+	_, isTA := expr.(*dst.TypeAssertExpr)
+	_, isTargetTA := target.(*dst.TypeAssertExpr)
+	return isTA && isTargetTA
+}
+
+// generateRecoverRewriteDST rewrites an unhandled recover() call into an if r := recover(); r != nil block.
+//
+// point: The injection point.
+// dstStmt: The enclosing DST statement.
+// dstCall: The DST recover call.
+// sig: The enclosing function signature.
+// decl: The enclosing AST function declaration.
+// dstFile: The destination DST file.
+//
+// Returns the slice of statements wrapping the recover check and handler, or an error.
 func (i *Injector) generateRecoverRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt, dstCall *dst.CallExpr, sig *types.Signature, decl *ast.FuncDecl, dstFile *dst.File) ([]dst.Stmt, error) {
 	scope := i.getScope(point.Pos, point.File)
 	rName := analysis.GenerateUniqueName(scope, "r")
@@ -1116,6 +1312,13 @@ func (i *Injector) generateRecoverRewriteDST(point analysis.InjectionPoint, dstS
 	return []dst.Stmt{ifStmt}, nil
 }
 
+// generateZeroReturns synthesizes DST zero value expressions for all preceding non-error results.
+//
+// point: The injection point context.
+// sig: The function signature.
+// decl: The function declaration.
+//
+// Returns a slice of DST expressions representing zero values, or an error.
 func (i *Injector) generateZeroReturns(point analysis.InjectionPoint, sig *types.Signature, decl *ast.FuncDecl) ([]dst.Expr, error) {
 	var zeroExprs []dst.Expr
 	if sig != nil {
@@ -1126,6 +1329,12 @@ func (i *Injector) generateZeroReturns(point analysis.InjectionPoint, sig *types
 
 		scope := i.getScope(point.Pos, point.File)
 		ctx := astgen.ZeroCtx{
+			Qualifier: func(p *types.Package) string {
+				if i.Pkg != nil && i.Pkg.Types != nil && p == i.Pkg.Types {
+					return ""
+				}
+				return p.Name()
+			},
 			IsNameSafe: func(name string, expected types.Object) bool {
 				if scope == nil {
 					return true
@@ -1150,6 +1359,13 @@ func (i *Injector) generateZeroReturns(point analysis.InjectionPoint, sig *types
 	return zeroExprs, nil
 }
 
+// generateNonErrorFallbackDST constructs fallback error handling (log, fatal, panic) when the enclosing function cannot return error.
+//
+// point: The injection point.
+// dstStmt: The enclosing statement.
+// strategy: The fallback strategy ("log", "fatal", "panic").
+//
+// Returns the generated statements, whether log package import is needed, and any error.
 func (i *Injector) generateNonErrorFallbackDST(point analysis.InjectionPoint, dstStmt dst.Stmt, strategy string) ([]dst.Stmt, bool, error) {
 	strategy = i.normalizeNonErrorFallback(strategy)
 	scope := i.getScope(point.Pos, point.File)
@@ -1237,11 +1453,22 @@ func (i *Injector) generateNonErrorFallbackDST(point analysis.InjectionPoint, ds
 	return result, needsLogImport, nil
 }
 
+// generateLogRewriteDST creates a log.Printf error handler statement.
+//
+// point: The injection point.
+// dstStmt: The enclosing DST statement.
+//
+// Returns the generated statements, or an error.
 func (i *Injector) generateLogRewriteDST(point analysis.InjectionPoint, dstStmt dst.Stmt) ([]dst.Stmt, error) {
 	stmts, _, err := i.generateNonErrorFallbackDST(point, dstStmt, "log")
 	return stmts, err
 }
 
+// extractDstCall traverses a DST statement to locate the first nested CallExpr.
+//
+// stmt: The DST statement to inspect.
+//
+// Returns the nested CallExpr, or nil if none found.
 func (i *Injector) extractDstCall(stmt dst.Stmt) *dst.CallExpr {
 	var call *dst.CallExpr
 	dst.Inspect(stmt, func(n dst.Node) bool {
@@ -1257,6 +1484,12 @@ func (i *Injector) extractDstCall(stmt dst.Stmt) *dst.CallExpr {
 	return call
 }
 
+// generateTerminalHandlerDST constructs terminal error handlers (panic, os-exit, log-fatal, or t.Fatal).
+//
+// errVar: The error variable name.
+// dstFile: The destination DST file receiving imports.
+//
+// Returns the block statement containing terminal statements.
 func (i *Injector) generateTerminalHandlerDST(errVar string, dstFile *dst.File) *dst.BlockStmt {
 	var stmts []dst.Stmt
 
@@ -1317,6 +1550,14 @@ func (i *Injector) generateTerminalHandlerDST(errVar string, dstFile *dst.File) 
 	return &dst.BlockStmt{List: stmts}
 }
 
+// generateAssignmentDST builds the replacement assignment statement for a call expression.
+//
+// point: The injection point context.
+// call: The DST call expression.
+// errName: The error variable name.
+// tok: The assignment token (DEFINE or ASSIGN).
+//
+// Returns the reconstructed assignment statement, or an error.
 func (i *Injector) generateAssignmentDST(point analysis.InjectionPoint, call *dst.CallExpr, errName string, tok token.Token) (dst.Stmt, error) {
 	if i.Pkg.TypesInfo == nil {
 		return nil, fmt.Errorf("missing types info")
@@ -1362,6 +1603,12 @@ func (i *Injector) generateAssignmentDST(point analysis.InjectionPoint, call *ds
 	}, nil
 }
 
+// resolveErrorVar chooses an appropriate error variable name and assignment token (:== vs =).
+//
+// point: The injection point.
+// scope: The lexical scope.
+//
+// Returns the error variable name, token (DEFINE or ASSIGN), and optional explicit declaration statement.
 func (i *Injector) resolveErrorVar(point analysis.InjectionPoint, scope *types.Scope) (string, token.Token, *dst.DeclStmt) {
 	if point.Assign != nil && len(point.Assign.Lhs) > 0 {
 		lastIdx := len(point.Assign.Lhs) - 1
@@ -1392,10 +1639,21 @@ func (i *Injector) resolveErrorVar(point analysis.InjectionPoint, scope *types.S
 	return targetName, token.DEFINE, nil
 }
 
+// isInScope tests whether an object's declaring scope is exactly the target scope.
+//
+// obj: The object to test.
+// scope: The scope to check against.
+//
+// Returns true if obj is declared in scope.
 func (i *Injector) isInScope(obj types.Object, scope *types.Scope) bool {
 	return obj.Parent() == scope
 }
 
+// isGlobal tests whether an object is declared in package or universe scope.
+//
+// obj: The object to test.
+//
+// Returns true if obj is package-level or builtin.
 func (i *Injector) isGlobal(obj types.Object) bool {
 	if i.Pkg != nil && i.Pkg.Types != nil {
 		return obj.Parent() == i.Pkg.Types.Scope()
@@ -1406,6 +1664,12 @@ func (i *Injector) isGlobal(obj types.Object) bool {
 	return false
 }
 
+// isVarUsedAfter checks if the variable object is used downstream from the given position.
+//
+// obj: The variable object.
+// pos: The position in the file.
+//
+// Returns true if used after pos.
 func (i *Injector) isVarUsedAfter(obj types.Object, pos token.Pos) bool {
 	if i.Pkg == nil || i.Pkg.TypesInfo == nil {
 		return false
@@ -1420,6 +1684,11 @@ func (i *Injector) isVarUsedAfter(obj types.Object, pos token.Pos) bool {
 	return false
 }
 
+// resolveFuncName resolves the name of the function being called.
+//
+// point: The injection point.
+//
+// Returns the function name or "func".
 func (i *Injector) resolveFuncName(point analysis.InjectionPoint) string {
 	if point.Call == nil {
 		return "func"
@@ -1433,14 +1702,30 @@ func (i *Injector) resolveFuncName(point analysis.InjectionPoint) string {
 	return "func"
 }
 
+// getScope resolves the innermost types.Scope containing pos in file.
+//
+// pos: The token position.
+// file: The AST file.
+//
+// Returns the enclosing scope.
 func (i *Injector) getScope(pos token.Pos, file *ast.File) *types.Scope {
-	if i.Pkg == nil || i.Pkg.TypesInfo == nil {
+	if i.Pkg == nil || i.Pkg.TypesInfo == nil || file == nil {
 		return nil
 	}
 	path, _ := astutil.PathEnclosingInterval(file, pos, pos)
 	for _, n := range path {
 		if s := i.Pkg.TypesInfo.Scopes[n]; s != nil {
 			return s
+		}
+		if fn, ok := n.(*ast.FuncDecl); ok && fn.Type != nil {
+			if s := i.Pkg.TypesInfo.Scopes[fn.Type]; s != nil {
+				return s
+			}
+		}
+		if lit, ok := n.(*ast.FuncLit); ok && lit.Type != nil {
+			if s := i.Pkg.TypesInfo.Scopes[lit.Type]; s != nil {
+				return s
+			}
 		}
 	}
 	return i.Pkg.Types.Scope()
@@ -1452,6 +1737,11 @@ func init() {
 	errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 }
 
+// isErrorType tests whether type t implements error.
+//
+// t: The type to check.
+//
+// Returns true if t is an error.
 func (i *Injector) isErrorType(t types.Type) bool {
 	if t == nil {
 		return false
@@ -1463,6 +1753,11 @@ func (i *Injector) isErrorType(t types.Type) bool {
 	return types.Implements(t, errorInterface)
 }
 
+// isErrorExpr checks whether an AST expression is the identifier "error".
+//
+// e: The expression.
+//
+// Returns true if e is "error".
 func (i *Injector) isErrorExpr(e ast.Expr) bool {
 	if id, ok := e.(*ast.Ident); ok {
 		return id.Name == "error"
@@ -1470,6 +1765,12 @@ func (i *Injector) isErrorExpr(e ast.Expr) bool {
 	return false
 }
 
+// supportsErrorReturn checks if the signature or declaration has an error return slot.
+//
+// sig: The signature.
+// decl: The declaration.
+//
+// Returns true if error return is supported.
 func (i *Injector) supportsErrorReturn(sig *types.Signature, decl *ast.FuncDecl) bool {
 	if sig != nil && sig.Results().Len() > 0 {
 		for idx := 0; idx < sig.Results().Len(); idx++ {
@@ -1487,6 +1788,11 @@ func (i *Injector) supportsErrorReturn(sig *types.Signature, decl *ast.FuncDecl)
 	return false
 }
 
+// normalizeNonErrorFallback normalizes strategy strings ("log", "fatal", "panic").
+//
+// strategy: The raw strategy input.
+//
+// Returns the normalized strategy name.
 func (i *Injector) normalizeNonErrorFallback(strategy string) string {
 	s := strings.ToLower(strings.TrimSpace(strategy))
 	switch s {
@@ -1501,6 +1807,12 @@ func (i *Injector) normalizeNonErrorFallback(strategy string) string {
 	}
 }
 
+// astNodeContainsCall tests whether an AST subtree contains the specific call expression.
+//
+// root: The root AST node to inspect.
+// call: The call expression to search for.
+//
+// Returns true if root contains call.
 func astNodeContainsCall(root ast.Node, call *ast.CallExpr) bool {
 	if root == nil || call == nil {
 		return false
@@ -1516,6 +1828,10 @@ func astNodeContainsCall(root ast.Node, call *ast.CallExpr) bool {
 	return found
 }
 
+// addImportDST injects an import specification into the DST file if not already present.
+//
+// file: The DST file to update.
+// path: The package import path.
 func (i *Injector) addImportDST(file *dst.File, path string) {
 	pathStr := fmt.Sprintf(`"%s"`, path)
 	for _, imp := range file.Imports {
@@ -1535,6 +1851,12 @@ func (i *Injector) addImportDST(file *dst.File, path string) {
 	file.Imports = append(file.Imports, decl.Specs[0].(*dst.ImportSpec))
 }
 
+// signaturesMatch checks whether the results of a call match the signature's results.
+//
+// sig: The target signature.
+// call: The call expression.
+//
+// Returns true if results match.
 func (i *Injector) signaturesMatch(sig *types.Signature, call *ast.CallExpr) bool {
 	if i.Pkg.TypesInfo == nil {
 		return false
@@ -1566,6 +1888,11 @@ func (i *Injector) signaturesMatch(sig *types.Signature, call *ast.CallExpr) boo
 	return true
 }
 
+// isInsideLoop determines whether the given injection point is situated inside a for loop.
+//
+// point: The injection point.
+//
+// Returns true if inside a loop body.
 func (i *Injector) isInsideLoop(point analysis.InjectionPoint) bool {
 	path, _ := astutil.PathEnclosingInterval(point.File, point.Pos, point.Pos)
 	for _, n := range path {
@@ -1585,11 +1912,17 @@ func (i *Injector) isInsideLoop(point analysis.InjectionPoint) bool {
 	return false
 }
 
+// contextInfo encapsulates signature and declaration details for an enclosing function context.
 type contextInfo struct {
 	sig  *types.Signature
 	decl *ast.FuncDecl
 }
 
+// getEnclosingContext locates the nearest enclosing function declaration or literal for an injection point.
+//
+// p: The injection point.
+//
+// Returns the enclosing function's contextInfo.
 func (i *Injector) getEnclosingContext(p analysis.InjectionPoint) contextInfo {
 	path, _ := astutil.PathEnclosingInterval(p.File, p.Pos, p.Pos)
 	for _, n := range path {

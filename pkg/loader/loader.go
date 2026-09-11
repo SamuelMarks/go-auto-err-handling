@@ -109,6 +109,9 @@ type LoadOptions struct {
 	Mod string
 	// IgnoreTests determines whether test files (*_test.go) are excluded from loading.
 	IgnoreTests bool
+	// FatalOnPackageErrors causes LoadPackagesWithOptions to return an error immediately
+	// if any package contains syntax, type, or loading errors (matching errcheck exit code 2 behavior).
+	FatalOnPackageErrors bool
 }
 
 // LoadPackages loads Go packages matching the provided patterns from the specified directory.
@@ -227,6 +230,9 @@ func LoadPackagesWithOptions(opts LoadOptions) ([]*packages.Package, error) {
 	// We iterate checking for errors to warn the user, as incomplete types cause silent analysis failures.
 	for _, pkg := range pkgs {
 		if len(pkg.Errors) > 0 {
+			if opts.FatalOnPackageErrors {
+				return nil, fmt.Errorf("errors while loading package %s: %v", pkg.ID, pkg.Errors)
+			}
 			for _, e := range pkg.Errors {
 				// We log as warning. The analysis might still be able to proceed partially,
 				// or the user might be running on a dirty tree.
@@ -238,6 +244,12 @@ func LoadPackagesWithOptions(opts LoadOptions) ([]*packages.Package, error) {
 	return pkgs, nil
 }
 
+// filterEnv removes environment variable definitions matching the provided keys.
+//
+// env: The original slice of KEY=VALUE environment strings.
+// keys: The variable names to remove.
+//
+// Returns a filtered slice of environment strings.
 func filterEnv(env []string, keys ...string) []string {
 	if len(keys) == 0 {
 		return env

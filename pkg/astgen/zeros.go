@@ -128,6 +128,12 @@ func basicZeroAST(b *types.Basic) (ast.Expr, error) {
 	}
 }
 
+// compositeZeroAST constructs an AST composite literal zero value (e.g., MyStruct{}).
+//
+// t: The struct or array type.
+// ctx: Context providing type qualifiers and scope safety checks.
+//
+// Returns the AST composite literal expression, or an error if type parsing or scoping fails.
 func compositeZeroAST(t types.Type, ctx ZeroCtx) (ast.Expr, error) {
 	typeStr := types.TypeString(t, ctx.Qualifier)
 	typeExpr, err := parser.ParseExpr(typeStr)
@@ -154,6 +160,12 @@ func compositeZeroAST(t types.Type, ctx ZeroCtx) (ast.Expr, error) {
 	return &ast.CompositeLit{Type: typeExpr, Elts: nil}, nil
 }
 
+// genericZeroAST constructs an AST generic zero value using *new(T).
+//
+// t: The generic type parameter.
+// q: Qualifier for package naming.
+//
+// Returns the AST dereference expression, or an error if type parsing fails.
 func genericZeroAST(t *types.TypeParam, q types.Qualifier) (ast.Expr, error) {
 	typeStr := types.TypeString(t, q)
 	typeExpr, err := parser.ParseExpr(typeStr)
@@ -164,6 +176,12 @@ func genericZeroAST(t *types.TypeParam, q types.Qualifier) (ast.Expr, error) {
 	return &ast.StarExpr{X: &ast.CallExpr{Fun: &ast.Ident{Name: "new"}, Args: []ast.Expr{typeExpr}}}, nil
 }
 
+// makeInitializedAST constructs an AST make(T) call for initialized zero generation.
+//
+// t: The map, slice, or channel type.
+// q: Qualifier for package naming.
+//
+// Returns the AST make() call expression, or an error if type parsing fails.
 func makeInitializedAST(t types.Type, q types.Qualifier) (ast.Expr, error) {
 	typeStr := types.TypeString(t, q)
 	typeExpr, err := parser.ParseExpr(typeStr)
@@ -176,6 +194,11 @@ func makeInitializedAST(t types.Type, q types.Qualifier) (ast.Expr, error) {
 
 // --- DST Implementations ---
 
+// basicZeroDST creates a DST zero-value literal for basic types (false, 0, "", nil).
+//
+// b: The basic type.
+//
+// Returns the corresponding dst.Expr.
 func basicZeroDST(b *types.Basic) (dst.Expr, error) {
 	info := b.Info()
 	switch {
@@ -192,6 +215,12 @@ func basicZeroDST(b *types.Basic) (dst.Expr, error) {
 	}
 }
 
+// compositeZeroDST constructs a DST composite literal zero value (e.g., MyStruct{}).
+//
+// t: The struct or array type.
+// ctx: Context providing type qualifiers and scope safety checks.
+//
+// Returns the DST composite literal expression, or an error if type parsing or scoping fails.
 func compositeZeroDST(t types.Type, ctx ZeroCtx) (dst.Expr, error) {
 	typeStr := types.TypeString(t, ctx.Qualifier)
 	typeExpr, err := parseDstType(typeStr)
@@ -213,6 +242,12 @@ func compositeZeroDST(t types.Type, ctx ZeroCtx) (dst.Expr, error) {
 	return &dst.CompositeLit{Type: typeExpr, Elts: nil}, nil
 }
 
+// genericZeroDST constructs a DST generic zero value using *new(T).
+//
+// t: The generic type parameter.
+// q: Qualifier for package naming.
+//
+// Returns the DST dereference expression, or an error if type parsing fails.
 func genericZeroDST(t *types.TypeParam, q types.Qualifier) (dst.Expr, error) {
 	typeStr := types.TypeString(t, q)
 	typeExpr, err := parseDstType(typeStr)
@@ -222,6 +257,12 @@ func genericZeroDST(t *types.TypeParam, q types.Qualifier) (dst.Expr, error) {
 	return &dst.StarExpr{X: &dst.CallExpr{Fun: &dst.Ident{Name: "new"}, Args: []dst.Expr{typeExpr}}}, nil
 }
 
+// makeInitializedDST constructs a DST make(T) call for initialized zero generation.
+//
+// t: The map, slice, or channel type.
+// q: Qualifier for package naming.
+//
+// Returns the DST make() call expression, or an error if type parsing fails.
 func makeInitializedDST(t types.Type, q types.Qualifier) (dst.Expr, error) {
 	typeStr := types.TypeString(t, q)
 	typeExpr, err := parseDstType(typeStr)

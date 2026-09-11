@@ -173,10 +173,7 @@ func TestAddErrorToSignature_NilDecl(t *testing.T) {
 
 func TestAddErrorToFuncTypeDST(t *testing.T) {
 	ft := &dst.FuncType{Params: &dst.FieldList{}}
-	changed, err := AddErrorToFuncTypeDST(ft)
-	if err != nil {
-		t.Fatal(err)
-	}
+	changed := AddErrorToFuncTypeDST(ft)
 	if !changed {
 		t.Error("Expected change")
 	}
@@ -188,7 +185,10 @@ func TestAddErrorToFuncTypeDST(t *testing.T) {
 func TestEnsureNamedReturnsDST_Heuristics(t *testing.T) {
 	src := "func A() (context.Context, int) { return nil, 1 }"
 	decl := parseDstFuncDecl(t, src)
-	changed, _ := EnsureNamedReturnsDST(decl)
+	changed, err := EnsureNamedReturnsDST(decl)
+	if err != nil {
+		t.Fatalf("unexpected error from EnsureNamedReturnsDST: %v", err)
+	}
 	if !changed {
 		t.Error("Should change")
 	}

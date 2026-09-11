@@ -18,7 +18,9 @@ import (
 func TestRun_InterfaceCompliance(t *testing.T) {
 	// 1. Setup Environment
 	tmpDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module interface_check\ngo 1.22\n"), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module interface_check\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
 
 	src := `package main
 
@@ -47,11 +49,18 @@ func main() {
 		t.Fatalf("failed to write source: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
 	if err := os.Chdir(tmpDir); err != nil {
 		t.Fatalf("failed to change dir: %v", err)
 	}
-	defer func() { _ = os.Chdir(oldWd) }()
+	defer func() {
+		if chErr := os.Chdir(oldWd); chErr != nil {
+			t.Errorf("failed to restore working dir: %v", chErr)
+		}
+	}()
 
 	// 2. Configure Runner
 	// Enable NonExistingErr (Level 1) to authorize signature changes.

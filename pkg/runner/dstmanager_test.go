@@ -102,7 +102,9 @@ func TestDstManagerPrintDiffsAndSaveErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tempfile error: %v", err)
 	}
-	_ = tmp.Close()
+	if err := tmp.Close(); err != nil {
+		t.Fatalf("failed to close temp file: %v", err)
+	}
 	createFileFn = func(string) (*os.File, error) {
 		return os.Create(tmp.Name())
 	}
@@ -117,5 +119,7 @@ func TestDstManagerPrintDiffsAndSaveErrors(t *testing.T) {
 	if err := mgr.Save(); err != nil {
 		t.Fatalf("unexpected save error: %v", err)
 	}
-	_ = os.Remove(tmp.Name())
+	if err := os.Remove(tmp.Name()); err != nil {
+		t.Fatalf("failed to remove temp file: %v", err)
+	}
 }

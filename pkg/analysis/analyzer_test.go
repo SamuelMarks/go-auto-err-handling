@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/packages"
 )
 
 // TestAnalyzer verifies that the Analyzer correctly executes and reports unchecked errors.
@@ -68,8 +69,12 @@ func main() {
 	if err != nil {
 		t.Fatalf("Analyzer.Run returned error: %v", err)
 	}
-	if res != nil {
-		t.Errorf("expected nil result from Analyzer.Run, got %v", res)
+	result, ok := res.(Result)
+	if !ok {
+		t.Fatalf("expected Result from Analyzer.Run, got %T", res)
+	}
+	if len(result.UncheckedErrors) != 1 {
+		t.Errorf("expected 1 unchecked error in result, got %d", len(result.UncheckedErrors))
 	}
 
 	if len(reported) != 1 {
@@ -147,5 +152,225 @@ func TestAnalyzer_Exclude(t *testing.T) {
 	_, err = Analyzer.Run(pass)
 	if err == nil {
 		t.Error("expected error for missing exclude file, got nil")
+	}
+}
+
+// TestAnalyzer_SelectorAndTypeAssert verifies selector calls and type assertions in Analyzer.
+func TestAnalyzer_SelectorAndTypeAssert(t *testing.T) {
+	origDetect := detectWithOptionsFn
+	origAsserts := analyzerAsserts
+	defer func() {
+		detectWithOptionsFn = origDetect
+		analyzerAsserts = origAsserts
+	}()
+
+	analyzerAsserts = true
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\nfunc main() {}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selCall := &ast.CallExpr{
+		Fun: &ast.SelectorExpr{
+			X:   ast.NewIdent("pkg"),
+			Sel: ast.NewIdent("Method"),
+		},
+	}
+	idCall := &ast.CallExpr{
+		Fun: ast.NewIdent("fail"),
+	}
+	ta := &ast.TypeAssertExpr{}
+
+	sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+	pkgP := types.NewPackage("example.com/p", "p")
+	idObj := types.NewFunc(token.NoPos, pkgP, "fail", sig)
+	selObj := types.NewFunc(token.NoPos, pkgP, "Method", sig)
+	info := &types.Info{
+		Uses: map[*ast.Ident]types.Object{
+			idCall.Fun.(*ast.Ident):             idObj,
+			selCall.Fun.(*ast.SelectorExpr).Sel: selObj,
+		},
+	}
+
+	detectWithOptionsFn = func(_ []*packages.Package, _ DetectOptions) ([]InjectionPoint, error) {
+		return []InjectionPoint{
+			{Call: selCall, Pos: f.Pos()},
+			{Call: idCall, Pos: f.Pos()},
+			{TypeAssert: ta, Pos: f.Pos()},
+		}, nil
+	}
+
+	pass := &analysis.Pass{
+		Analyzer:  Analyzer,
+		Fset:      fset,
+		Files:     []*ast.File{f},
+		Pkg:       types.NewPackage("example.com/p", "p"),
+		TypesInfo: info,
+		Report:    func(_ analysis.Diagnostic) {},
+	}
+
+	res, err := Analyzer.Run(pass)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	result := res.(Result)
+	if len(result.UncheckedErrors) != 3 {
+		t.Fatalf("expected 3 errors, got %d", len(result.UncheckedErrors))
+	}
+	if result.UncheckedErrors[0].SelectorName != "Method" || result.UncheckedErrors[0].FuncName != "example.com/p.Method" {
+		t.Errorf("expected Method / example.com/p.Method, got %q / %q", result.UncheckedErrors[0].SelectorName, result.UncheckedErrors[0].FuncName)
+	}
+	if result.UncheckedErrors[1].FuncName != "example.com/p.fail" {
+		t.Errorf("expected example.com/p.fail, got %q", result.UncheckedErrors[1].FuncName)
+	}
+	if result.UncheckedErrors[2].SelectorName != "(type assertion)" {
+		t.Errorf("expected (type assertion), got %q", result.UncheckedErrors[2].SelectorName)
+	}
+}
+
+// TestAnalyzer_DefaultExclusionsParity verifies that the Analyzer by default excludes
+// fmt.Println, but does not exclude writes to os.Stdout.
+func TestAnalyzer_DefaultExclusionsParity(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "main.go")
+	src := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	fmt.Println("excluded")
+	fmt.Fprintln(os.Stdout, "checked")
+}
+`
+	if err := os.WriteFile(filePath, []byte(src), 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filePath, src, 0)
+	if err != nil {
+		t.Fatalf("failed to parse: %v", err)
+	}
+
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+
+	pkg := types.NewPackage("main", "main")
+	conf := types.Config{
+		Importer: importer.Default(),
+	}
+	_, err = conf.Check("main", fset, []*ast.File{file}, info)
+	if err != nil {
+		t.Fatalf("type check failed: %v", err)
+	}
+
+	var reported []analysis.Diagnostic
+	pass := &analysis.Pass{
+		Analyzer:  Analyzer,
+		Fset:      fset,
+		Files:     []*ast.File{file},
+		Pkg:       pkg,
+		TypesInfo: info,
+		Report: func(d analysis.Diagnostic) {
+			reported = append(reported, d)
+		},
+	}
+
+	res, err := Analyzer.Run(pass)
+	if err != nil {
+		t.Fatalf("Analyzer.Run error: %v", err)
+	}
+	result, ok := res.(Result)
+	if !ok {
+		t.Fatalf("expected Result from Analyzer.Run, got %T", res)
+	}
+
+	// Only fmt.Fprintln(os.Stdout) should be reported; fmt.Println should be excluded.
+	if len(result.UncheckedErrors) != 1 {
+		t.Fatalf("expected exactly 1 error (os.Stdout), got %d", len(result.UncheckedErrors))
+	}
+	if len(reported) != 1 {
+		t.Fatalf("expected 1 diagnostic, got %d", len(reported))
+	}
+}
+
+// TestResult_AppendAndUnique verifies that Result Append and Unique methods function as expected.
+func TestResult_AppendAndUnique(t *testing.T) {
+	e1 := UncheckedError{
+		Pos:  token.Position{Filename: "b.go", Line: 10, Column: 2},
+		Line: "err := f()",
+	}
+	e2 := UncheckedError{
+		Pos:  token.Position{Filename: "a.go", Line: 5, Column: 4},
+		Line: "g()",
+	}
+	e3 := UncheckedError{
+		Pos:  token.Position{Filename: "a.go", Line: 5, Column: 1},
+		Line: "h()",
+	}
+	e4 := UncheckedError{
+		Pos:  token.Position{Filename: "a.go", Line: 8, Column: 1},
+		Line: "i()",
+	}
+	e5 := UncheckedError{
+		Pos:  token.Position{Filename: "a.go", Line: 5, Column: 1},
+		Line: "a()", // different line content
+	}
+
+	r1 := Result{UncheckedErrors: []UncheckedError{e1, e2}}
+	r2 := Result{UncheckedErrors: []UncheckedError{e3, e1, e4, e5}}
+
+	r1.Append(r2)
+	if len(r1.UncheckedErrors) != 6 {
+		t.Fatalf("expected 6 errors after Append, got %d", len(r1.UncheckedErrors))
+	}
+
+	uniq := r1.Unique()
+	// e1 appears twice, so after deduplication we should have 5 unique items
+	if len(uniq.UncheckedErrors) != 5 {
+		t.Fatalf("expected 5 unique errors, got %d", len(uniq.UncheckedErrors))
+	}
+
+	// Verify sorting: "a.go:5:1" comes before "a.go:5:4" comes before "a.go:8:1" comes before "b.go:10:2"
+	if uniq.UncheckedErrors[0].Pos.Filename != "a.go" || uniq.UncheckedErrors[0].Pos.Line != 5 {
+		t.Errorf("unexpected first sorted error: %v", uniq.UncheckedErrors[0])
+	}
+}
+
+// TestReadSourceLine_EdgeCases verifies edge cases in reading source lines.
+func TestReadSourceLine_EdgeCases(t *testing.T) {
+	if readSourceLine("", 1) != "" {
+		t.Error("expected empty string for empty filename")
+	}
+	if readSourceLine("nonexistent.go", 1) != "" {
+		t.Error("expected empty string for nonexistent file")
+	}
+	if readSourceLine("sample.go", 0) != "" {
+		t.Error("expected empty string for line <= 0")
+	}
+
+	tmpDir := t.TempDir()
+	sampleFile := filepath.Join(tmpDir, "sample.txt")
+	if err := os.WriteFile(sampleFile, []byte("line1\nline2\n"), 0644); err != nil {
+		t.Fatalf("failed to write sample.txt: %v", err)
+	}
+
+	if got := readSourceLine(sampleFile, 1); got != "line1" {
+		t.Errorf("expected line1, got %q", got)
+	}
+	if got := readSourceLine(sampleFile, 2); got != "line2" {
+		t.Errorf("expected line2, got %q", got)
+	}
+	if got := readSourceLine(sampleFile, 5); got != "" {
+		t.Errorf("expected empty string for line beyond EOF, got %q", got)
 	}
 }

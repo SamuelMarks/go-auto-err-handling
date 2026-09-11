@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/SamuelMarks/go-auto-err-handling/pkg/astgen"
 	"github.com/dave/dst"
 	"golang.org/x/tools/go/ast/astutil"
 )
@@ -277,9 +276,8 @@ func AddErrorToSignatureDST(decl *dst.FuncDecl) (bool, error) {
 			}
 		}
 		if needsAppend {
-			val, _ := astgen.ZeroExprDST(types.Universe.Lookup("error").Type(), astgen.ZeroCtx{})
 			decl.Body.List = append(decl.Body.List, &dst.ReturnStmt{
-				Results: []dst.Expr{val},
+				Results: []dst.Expr{dst.NewIdent("nil")},
 			})
 		}
 	}
@@ -287,14 +285,14 @@ func AddErrorToSignatureDST(decl *dst.FuncDecl) (bool, error) {
 	return true, nil
 }
 
-// AddErrorToFuncTypeDST modifies a standalone DST function type signature.
+// AddErrorToFuncTypeDST modifies a standalone DST function type signature by appending an error return.
 //
 // ft: The function type to modify.
 //
-// Returns true if modified.
-func AddErrorToFuncTypeDST(ft *dst.FuncType) (bool, error) {
+// Returns true if modified, or false if ft is nil.
+func AddErrorToFuncTypeDST(ft *dst.FuncType) bool {
 	if ft == nil {
-		return false, fmt.Errorf("ft is nil")
+		return false
 	}
 	if ft.Results == nil {
 		ft.Results = &dst.FieldList{}
@@ -302,7 +300,7 @@ func AddErrorToFuncTypeDST(ft *dst.FuncType) (bool, error) {
 	ft.Results.List = append(ft.Results.List, &dst.Field{
 		Type: dst.NewIdent("error"),
 	})
-	return true, nil
+	return true
 }
 
 // EnsureNamedReturns checks AST function declarations for unnamed return values and names them.
@@ -435,6 +433,11 @@ func scanForNakedReturns(body *ast.BlockStmt) bool {
 	return found
 }
 
+// scanForNakedReturnsDST checks if a function body contains any naked return statements in DST.
+//
+// body: The function body to inspect.
+//
+// Returns true if a naked return statement is present.
 func scanForNakedReturnsDST(body *dst.BlockStmt) bool {
 	if body == nil {
 		return false
@@ -458,6 +461,12 @@ func scanForNakedReturnsDST(body *dst.BlockStmt) bool {
 	return found
 }
 
+// isNameUsed checks if an identifier with the given name exists in the AST block.
+//
+// body: The AST block to search.
+// name: The identifier name to look for.
+//
+// Returns true if the identifier is used.
 func isNameUsed(body *ast.BlockStmt, name string) bool {
 	if body == nil {
 		return false
@@ -484,6 +493,12 @@ func isNameUsed(body *ast.BlockStmt, name string) bool {
 	return used
 }
 
+// isNameUsedDST checks if an identifier with the given name exists in the DST block.
+//
+// body: The DST block to search.
+// name: The identifier name to look for.
+//
+// Returns true if the identifier is used.
 func isNameUsedDST(body *dst.BlockStmt, name string) bool {
 	if body == nil {
 		return false
@@ -507,6 +522,11 @@ func isNameUsedDST(body *dst.BlockStmt, name string) bool {
 	return used
 }
 
+// isErrorExpr tests whether an AST expression represents the standard error type identifier.
+//
+// expr: The AST expression.
+//
+// Returns true if expr is an identifier named "error".
 func isErrorExpr(expr ast.Expr) bool {
 	if ident, ok := expr.(*ast.Ident); ok {
 		return ident.Name == "error"
@@ -514,6 +534,11 @@ func isErrorExpr(expr ast.Expr) bool {
 	return false
 }
 
+// isErrorDstExpr tests whether a DST expression represents the standard error type identifier.
+//
+// expr: The DST expression.
+//
+// Returns true if expr is an identifier named "error".
 func isErrorDstExpr(expr dst.Expr) bool {
 	if ident, ok := expr.(*dst.Ident); ok {
 		return ident.Name == "error"
@@ -521,6 +546,11 @@ func isErrorDstExpr(expr dst.Expr) bool {
 	return false
 }
 
+// nameForDstExpr generates an idiomatic variable name for a given DST type expression.
+//
+// expr: The DST type expression.
+//
+// Returns an idiomatic parameter name.
 func nameForDstExpr(expr dst.Expr) string {
 	if expr == nil {
 		return "v"
@@ -547,6 +577,11 @@ func nameForDstExpr(expr dst.Expr) string {
 	return toVariableName(typeName)
 }
 
+// unwrapDstExpr unwraps star and array expressions from a DST type expression.
+//
+// e: The DST expression to unwrap.
+//
+// Returns the inner expression.
 func unwrapDstExpr(e dst.Expr) dst.Expr {
 	switch u := e.(type) {
 	case *dst.StarExpr:

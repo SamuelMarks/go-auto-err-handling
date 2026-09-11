@@ -9,7 +9,9 @@ import (
 // TestRun_CheckMode verifies that verification mode works effectively.
 func TestRun_CheckMode(t *testing.T) {
 	tmpDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module checktest\ngo 1.22\n"), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module checktest\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
 
 	// Source with unhandled error
 	src := `package main
@@ -19,11 +21,22 @@ func main() {
 } 
 `
 	srcPath := filepath.Join(tmpDir, "main.go")
-	_ = os.WriteFile(srcPath, []byte(src), 0644)
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatalf("failed to write source: %v", err)
+	}
 
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer interface{}(func() { _ = os.Chdir(oldWd) }).(func())()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("failed to chdir: %v", err)
+	}
+	defer func() {
+		if chErr := os.Chdir(oldWd); chErr != nil {
+			t.Errorf("failed to restore working dir: %v", chErr)
+		}
+	}()
 
 	// 1. Run in Check Mode -> Should Fail
 	optsFail := Options{
@@ -33,7 +46,7 @@ func main() {
 		Paths:                []string{"."},
 	}
 
-	err := Run(optsFail)
+	err = Run(optsFail)
 	if err == nil {
 		t.Error("Expected error in Check mode when issues exist, got nil")
 	} else if err.Error() != "check failed: 1 unhandled errors found" {
@@ -41,7 +54,10 @@ func main() {
 	}
 
 	// Verify file NOT modified
-	content, _ := os.ReadFile(srcPath)
+	content, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
 	if string(content) != src {
 		t.Error("File was modified in Check mode")
 	}

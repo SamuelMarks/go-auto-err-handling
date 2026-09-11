@@ -64,6 +64,10 @@ type DetectOptions struct {
 	CheckBlank bool
 	// CheckAsserts enables checking for unchecked type assertions.
 	CheckAsserts bool
+	// StrictErrcheck restricts detection strictly to the 5 AST statement types checked by errcheck
+	// (ExprStmt, GoStmt, DeferStmt, AssignStmt, GenDecl), disabling superpowers like method chains,
+	// composite literals, and if/switch conditionals.
+	StrictErrcheck bool
 }
 
 // Detect scans the provided packages for unhandled errors with default settings.
@@ -102,6 +106,7 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 		for _, file := range pkg.Syntax {
 			// generate comment map for this file to support directives
 			cmap := ast.NewCommentMap(pkg.Fset, file, file.Comments)
+			handledAsserts := make(map[*ast.TypeAssertExpr]bool)
 
 			ast.Inspect(file, func(node ast.Node) bool {
 				// Helper to register points
@@ -127,10 +132,17 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 					return KindCall
 				}
 
+				callPos := func(c *ast.CallExpr) token.Pos {
+					if c.Lparen != token.NoPos {
+						return c.Lparen
+					}
+					return c.Pos()
+				}
+
 				// Helper to scan CompositeLiterals
 				scanComposite := func(root ast.Expr, stmt ast.Stmt, assign *ast.AssignStmt) {
 					checkForCompositeLit(pkg.TypesInfo, root, func(c *ast.CallExpr) {
-						addPoint(c, nil, callKind(c), stmt, assign, c.Pos())
+						addPoint(c, nil, callKind(c), stmt, assign, callPos(c))
 					})
 				}
 
@@ -139,21 +151,24 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 					// Check root call
 					if call, ok := exprStmt.X.(*ast.CallExpr); ok {
 						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, nil, callKind(call), exprStmt, nil, call.Pos())
+							addPoint(call, nil, callKind(call), exprStmt, nil, callPos(call))
 						} else if opts.Debug {
 							logDebug(pkg, call, "ExprStmt call does not return error")
 						}
 					} else if opts.CheckAsserts {
 						if ta, ok := exprStmt.X.(*ast.TypeAssertExpr); ok && ta.Type != nil {
+							handledAsserts[ta] = true
 							addPoint(nil, ta, KindTypeAssert, exprStmt, nil, ta.Pos())
 						}
 					}
-					// Check chains (e.g. foo().bar())
-					checkForChains(pkg.TypesInfo, exprStmt.X, func(c *ast.CallExpr) {
-						addPoint(c, nil, callKind(c), exprStmt, nil, c.Pos())
-					})
-					// Check CompositeLit inside ExprStmt (e.g. &S{f()})
-					scanComposite(exprStmt.X, exprStmt, nil)
+					if !opts.StrictErrcheck {
+						// Check chains (e.g. foo().bar())
+						checkForChains(pkg.TypesInfo, exprStmt.X, func(c *ast.CallExpr) {
+							addPoint(c, nil, callKind(c), exprStmt, nil, callPos(c))
+						})
+						// Check CompositeLit inside ExprStmt (e.g. &S{f()})
+						scanComposite(exprStmt.X, exprStmt, nil)
+					}
 
 					// Continue descent to find nested errors (e.g. in function arguments)
 					return true
@@ -165,6 +180,7 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 					if opts.CheckAsserts {
 						if len(assignStmt.Rhs) == 1 {
 							if ta, ok := assignStmt.Rhs[0].(*ast.TypeAssertExpr); ok && ta.Type != nil {
+								handledAsserts[ta] = true
 								if len(assignStmt.Lhs) < 2 {
 									// s := i.(string)
 									addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, ta.Pos())
@@ -176,8 +192,13 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 						} else {
 							for i, rhsExpr := range assignStmt.Rhs {
 								if ta, ok := rhsExpr.(*ast.TypeAssertExpr); ok && ta.Type != nil {
-									if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) && opts.CheckBlank {
-										addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, assignStmt.Lhs[i].Pos())
+									handledAsserts[ta] = true
+									if i < len(assignStmt.Lhs) {
+										pos := ta.Pos()
+										if id, ok := assignStmt.Lhs[i].(*ast.Ident); ok {
+											pos = id.NamePos
+										}
+										addPoint(nil, ta, KindTypeAssert, assignStmt, assignStmt, pos)
 									}
 								}
 							}
@@ -190,7 +211,8 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 							if isRecover(pkg.TypesInfo, call) {
 								if opts.CheckBlank {
 									if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) {
-										addPoint(call, nil, KindRecover, assignStmt, assignStmt, call.Pos())
+										pos := assignStmt.Lhs[i].Pos()
+										addPoint(call, nil, KindRecover, assignStmt, assignStmt, pos)
 									}
 								}
 							} else if checksOut, errorIndices := errorIndicesInCall(pkg.TypesInfo, call); checksOut {
@@ -198,7 +220,8 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 									if len(assignStmt.Lhs) == len(assignStmt.Rhs) {
 										// N:N Case. e.g. x, y = a(), b()
 										if i < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[i]) {
-											addPoint(call, nil, KindCall, assignStmt, assignStmt, call.Pos())
+											pos := assignStmt.Lhs[i].Pos()
+											addPoint(call, nil, KindCall, assignStmt, assignStmt, pos)
 										} else if opts.Debug {
 											logDebug(pkg, call, "Error not assigned to blank identifier")
 										}
@@ -206,7 +229,8 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 										// 1:N Case (Tuple). e.g. x, y = f()
 										for _, errorIndex := range errorIndices {
 											if errorIndex < len(assignStmt.Lhs) && isBlankIdentifier(assignStmt.Lhs[errorIndex]) {
-												addPoint(call, nil, KindCall, assignStmt, assignStmt, call.Pos())
+												pos := assignStmt.Lhs[errorIndex].Pos()
+												addPoint(call, nil, KindCall, assignStmt, assignStmt, pos)
 											} else if opts.Debug {
 												logDebug(pkg, call, "Error not assigned to blank identifier")
 											}
@@ -216,13 +240,15 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 							}
 						}
 
-						// Check chains in RHS
-						checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-							addPoint(c, nil, callKind(c), assignStmt, assignStmt, c.Pos())
-						})
+						if !opts.StrictErrcheck {
+							// Check chains in RHS
+							checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
+								addPoint(c, nil, callKind(c), assignStmt, assignStmt, callPos(c))
+							})
 
-						// Check CompositeLit in RHS
-						scanComposite(rhs, assignStmt, assignStmt)
+							// Check CompositeLit in RHS
+							scanComposite(rhs, assignStmt, assignStmt)
+						}
 					}
 					return true
 				}
@@ -230,60 +256,70 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 				// Case 3: Defer Statement
 				if deferStmt, ok := node.(*ast.DeferStmt); ok {
 					if isUnhandledError(pkg.TypesInfo, deferStmt.Call) {
-						addPoint(deferStmt.Call, nil, callKind(deferStmt.Call), deferStmt, nil, deferStmt.Call.Pos())
+						addPoint(deferStmt.Call, nil, callKind(deferStmt.Call), deferStmt, nil, callPos(deferStmt.Call))
 					} else if opts.Debug {
 						logDebug(pkg, deferStmt.Call, "Defer statement does not return error")
 					}
-					// Check chains in defer
-					checkForChains(pkg.TypesInfo, deferStmt.Call, func(c *ast.CallExpr) {
-						addPoint(c, nil, callKind(c), deferStmt, nil, c.Pos())
-					})
+					if !opts.StrictErrcheck {
+						// Check chains in defer
+						checkForChains(pkg.TypesInfo, deferStmt.Call, func(c *ast.CallExpr) {
+							addPoint(c, nil, callKind(c), deferStmt, nil, callPos(c))
+						})
+					}
 					return true
 				}
 
 				// Case 4: Go Statement
 				if goStmt, ok := node.(*ast.GoStmt); ok {
 					if isUnhandledError(pkg.TypesInfo, goStmt.Call) {
-						addPoint(goStmt.Call, nil, callKind(goStmt.Call), goStmt, nil, goStmt.Call.Pos())
+						addPoint(goStmt.Call, nil, callKind(goStmt.Call), goStmt, nil, callPos(goStmt.Call))
 					} else if opts.Debug {
 						logDebug(pkg, goStmt.Call, "Go statement call does not return error")
 					}
-					// Check chains in go stmt
-					checkForChains(pkg.TypesInfo, goStmt.Call, func(c *ast.CallExpr) {
-						addPoint(c, nil, callKind(c), goStmt, nil, c.Pos())
-					})
+					if !opts.StrictErrcheck {
+						// Check chains in go stmt
+						checkForChains(pkg.TypesInfo, goStmt.Call, func(c *ast.CallExpr) {
+							addPoint(c, nil, callKind(c), goStmt, nil, callPos(c))
+						})
+					}
 					return true
 				}
 
 				// Case 5: If Statement (Embedded call in condition)
-				if ifStmt, ok := node.(*ast.IfStmt); ok {
-					if call := findSafeEmbeddedCall(ifStmt.Cond); call != nil {
-						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, nil, callKind(call), ifStmt, nil, call.Pos())
-						} else if opts.Debug {
-							logDebug(pkg, call, "Embedded if-condition call does not return error")
+				if !opts.StrictErrcheck {
+					if ifStmt, ok := node.(*ast.IfStmt); ok {
+						if call := findSafeEmbeddedCall(ifStmt.Cond); call != nil {
+							if isUnhandledError(pkg.TypesInfo, call) {
+								addPoint(call, nil, callKind(call), ifStmt, nil, callPos(call))
+							} else if opts.Debug {
+								logDebug(pkg, call, "Embedded if-condition call does not return error")
+							}
 						}
+						return true
 					}
-					return true
 				}
 
 				// Case 6: Switch Statement (Embedded call in tag)
-				if switchStmt, ok := node.(*ast.SwitchStmt); ok {
-					if call := findSafeEmbeddedCall(switchStmt.Tag); call != nil {
-						if isUnhandledError(pkg.TypesInfo, call) {
-							addPoint(call, nil, callKind(call), switchStmt, nil, call.Pos())
+				if !opts.StrictErrcheck {
+					if switchStmt, ok := node.(*ast.SwitchStmt); ok {
+						if call := findSafeEmbeddedCall(switchStmt.Tag); call != nil {
+							if isUnhandledError(pkg.TypesInfo, call) {
+								addPoint(call, nil, callKind(call), switchStmt, nil, callPos(call))
+							}
 						}
+						return true
 					}
-					return true
 				}
 
 				// Case 7: Return Statement
 				// Returning a struct containing a failing call: return &S{F: fail()}
-				if retStmt, ok := node.(*ast.ReturnStmt); ok {
-					for _, res := range retStmt.Results {
-						scanComposite(res, retStmt, nil)
+				if !opts.StrictErrcheck {
+					if retStmt, ok := node.(*ast.ReturnStmt); ok {
+						for _, res := range retStmt.Results {
+							scanComposite(res, retStmt, nil)
+						}
+						return true
 					}
-					return true
 				}
 
 				// Case 8: GenDecl (Global Variable Init)
@@ -292,10 +328,22 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 						if vSpec, ok := spec.(*ast.ValueSpec); ok {
 							if opts.CheckAsserts && len(vSpec.Values) == 1 {
 								if ta, ok := vSpec.Values[0].(*ast.TypeAssertExpr); ok && ta.Type != nil {
+									handledAsserts[ta] = true
 									if len(vSpec.Names) < 2 {
 										addPoint(nil, ta, KindTypeAssert, nil, nil, ta.Pos())
 									} else if opts.CheckBlank && isBlankIdentifier(vSpec.Names[1]) {
 										addPoint(nil, ta, KindTypeAssert, nil, nil, vSpec.Names[1].Pos())
+									}
+								}
+							} else if opts.CheckAsserts && len(vSpec.Values) > 1 {
+								for i, val := range vSpec.Values {
+									if ta, ok := val.(*ast.TypeAssertExpr); ok && ta.Type != nil {
+										handledAsserts[ta] = true
+										pos := ta.Pos()
+										if i < len(vSpec.Names) {
+											pos = vSpec.Names[i].Pos()
+										}
+										addPoint(nil, ta, KindTypeAssert, nil, nil, pos)
 									}
 								}
 							}
@@ -304,20 +352,36 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 								if call, ok := rhs.(*ast.CallExpr); ok {
 									if isGlobalErrorIgnored(pkg.TypesInfo, vSpec, i, call) {
 										if opts.CheckBlank {
-											addPoint(call, nil, callKind(call), nil, nil, call.Pos())
+											pos := callPos(call)
+											if i < len(vSpec.Names) {
+												pos = vSpec.Names[i].Pos()
+											}
+											addPoint(call, nil, callKind(call), nil, nil, pos)
 										}
 									}
 								}
-								// Check Chains in Global Init
-								checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-									addPoint(c, nil, callKind(c), nil, nil, c.Pos())
-								})
-								// Composite Global Init? var x = S{F: fail()}
-								checkForCompositeLit(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
-									addPoint(c, nil, callKind(c), nil, nil, c.Pos())
-								})
+								if !opts.StrictErrcheck {
+									// Check Chains in Global Init
+									checkForChains(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
+										addPoint(c, nil, callKind(c), nil, nil, callPos(c))
+									})
+									// Composite Global Init? var x = S{F: fail()}
+									checkForCompositeLit(pkg.TypesInfo, rhs, func(c *ast.CallExpr) {
+										addPoint(c, nil, callKind(c), nil, nil, callPos(c))
+									})
+								}
 							}
 						}
+					}
+					return true
+				}
+
+				// Case 9: Standalone Type Assertions anywhere in expressions (e.g. fn(i.(T)), return i.(T))
+				if ta, ok := node.(*ast.TypeAssertExpr); ok {
+					if opts.CheckAsserts && ta.Type != nil && !handledAsserts[ta] {
+						handledAsserts[ta] = true
+						stmt := findEnclosingStmt(file, ta.Pos())
+						addPoint(nil, ta, KindTypeAssert, stmt, nil, ta.Pos())
 					}
 					return true
 				}
@@ -327,7 +391,33 @@ func DetectWithOptions(pkgs []*packages.Package, opts DetectOptions) ([]Injectio
 		}
 	}
 
+	var fset *token.FileSet
+	if len(pkgs) > 0 && pkgs[0] != nil {
+		fset = pkgs[0].Fset
+	}
+	SortPoints(fset, injectionPoints)
+	injectionPoints = UniquePoints(injectionPoints)
+
 	return injectionPoints, nil
+}
+
+// findEnclosingStmt locates the nearest enclosing AST statement containing the given position.
+//
+// file: The AST file being inspected.
+// pos: The target position.
+//
+// Returns the enclosing ast.Stmt, or nil if none found.
+func findEnclosingStmt(file *ast.File, pos token.Pos) ast.Stmt {
+	if file == nil || !pos.IsValid() {
+		return nil
+	}
+	path, _ := astutil.PathEnclosingInterval(file, pos, pos)
+	for _, n := range path {
+		if s, ok := n.(ast.Stmt); ok {
+			return s
+		}
+	}
+	return nil
 }
 
 // checkForChains inspects an expression tree for SelectorExpr nodes where the X (receiver)
@@ -471,6 +561,13 @@ func shouldInclude(pkg *packages.Package, file *ast.File, call *ast.CallExpr, st
 func shouldIncludePos(pkg *packages.Package, file *ast.File, pos token.Pos, call *ast.CallExpr, stmt ast.Stmt, cmap ast.CommentMap, flt *filter.Filter, debug bool) bool {
 	// 1. Check Filters
 	if flt != nil {
+		if flt.MatchesASTFile(file) {
+			if debug {
+				logDebugPos(pkg, pos, fmt.Sprintf("Filtered by generated file comment: %s", pkg.Fset.Position(pos).Filename))
+			}
+			return false
+		}
+
 		// Update: Handle error-returning MatchesFile
 		matchedFile, err := flt.MatchesFile(pkg.Fset, pos)
 		if err != nil {
@@ -590,7 +687,7 @@ func isRecover(info *types.Info, call *ast.CallExpr) bool {
 	if info == nil || call == nil {
 		return false
 	}
-	if fun, ok := call.Fun.(*ast.Ident); ok {
+	if fun, ok := filter.BaseCallExpr(call.Fun).(*ast.Ident); ok {
 		if _, ok := info.Uses[fun].(*types.Builtin); ok {
 			return fun.Name == "recover"
 		}
@@ -653,6 +750,7 @@ func isErrorType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
+	t = types.Unalias(t)
 	if t.String() == "error" || t.String() == "builtin.error" ||
 		types.Identical(t, types.Universe.Lookup("error").Type()) {
 		return true
@@ -689,7 +787,7 @@ func isBlankIdentifier(expr ast.Expr) bool {
 func getCalledFunction(info *types.Info, call *ast.CallExpr) *types.Func {
 	var obj types.Object
 
-	switch fun := call.Fun.(type) {
+	switch fun := filter.BaseCallExpr(call.Fun).(type) {
 	// Direct Identifier call: foo()
 	case *ast.Ident:
 		obj = info.ObjectOf(fun)

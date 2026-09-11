@@ -176,9 +176,45 @@ func runRange() error {
 		t.Fatal("expected empty context outside functions")
 	}
 
+	if inj.getScope(ptLit.Pos, astFile) == nil {
+		t.Fatal("expected scope from func lit")
+	}
+	if inj.getScope(ptLoop.Pos, astFile) == nil {
+		t.Fatal("expected scope from func decl")
+	}
+
 	if inj.getScope(token.NoPos, astFile) == nil {
 		t.Fatal("expected scope from types info")
 	}
+
+	// generateZeroReturns with nil scope
+	namedObj := types.NewTypeName(token.NoPos, inj.Pkg.Types, "MyType", nil)
+	namedType := types.NewNamed(namedObj, types.NewStruct(nil, nil), nil)
+	sigTuple := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(
+		types.NewVar(token.NoPos, nil, "v", namedType),
+		types.NewVar(token.NoPos, nil, "err", types.Universe.Lookup("error").Type()),
+	), false)
+	if zeros, err := inj.generateZeroReturns(analysis.InjectionPoint{}, sigTuple, nil); err != nil || len(zeros) != 1 {
+		t.Fatalf("expected 1 zero return with nil scope, got %v, %v", zeros, err)
+	}
+
+	// generateZeroReturns with non-nil scope where type is not in scope (obj == nil)
+	if zeros, err := inj.generateZeroReturns(ptLoop, sigTuple, nil); err != nil || len(zeros) != 1 {
+		t.Fatalf("expected 1 zero return with undeclared type, got %v, %v", zeros, err)
+	}
+
+	// generateZeroReturns with external package type to exercise Qualifier returning p.Name()
+	extPkg := types.NewPackage("extpkg", "extpkg")
+	extNamedObj := types.NewTypeName(token.NoPos, extPkg, "ExtType", nil)
+	extNamedType := types.NewNamed(extNamedObj, types.NewStruct(nil, nil), nil)
+	sigTupleExt := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(
+		types.NewVar(token.NoPos, nil, "v", extNamedType),
+		types.NewVar(token.NoPos, nil, "err", types.Universe.Lookup("error").Type()),
+	), false)
+	if zeros, err := inj.generateZeroReturns(ptLoop, sigTupleExt, nil); err != nil || len(zeros) != 1 {
+		t.Fatalf("expected 1 zero return with external package type, got %v, %v", zeros, err)
+	}
+
 	inj.Pkg.TypesInfo = nil
 	if inj.getScope(token.NoPos, astFile) != nil {
 		t.Fatal("expected nil scope without types info")
@@ -851,6 +887,40 @@ func run() error { x := S{ F: fail() }; _ = x; return nil }
 		t.Fatalf("unexpected error: %v", err)
 	}
 	resolveErrorVarFunc = origResolve
+
+	// bad ErrorTemplate branch
+	injBad, assignStmtBad, entryBad, astFileBad := build()
+	injBad.ErrorTemplate = "invalid {{"
+	if _, err := injBad.liftCompositeLit(assignStmtBad, entryBad, astFileBad, &dst.File{}); err == nil {
+		t.Fatal("expected error for bad ErrorTemplate in liftCompositeLit")
+	}
+
+	// shadowed type in enclosing function -> generateZeroReturns error
+	srcShadow := `package main
+type Shadowed struct{}
+var s Shadowed
+func fail() error { return nil }
+type S struct { F error }
+func run() (Shadowed, error) {
+	var Shadowed int
+	_ = Shadowed
+	st := &S{F: fail()}
+	_ = st
+	return s, nil
+}
+`
+	injShadow, dstFileShadow, astFileShadow := setupInjectorTest(t, srcShadow)
+	ptShadow := findPointCtx(t, astFileShadow, "run", "fail")
+	resStmtShadow, _ := FindDstNode(injShadow.Fset, dstFileShadow, astFileShadow, ptShadow.Stmt)
+	assignStmtShadow := resStmtShadow.Node.(dst.Stmt)
+	resCallShadow, _ := FindDstNode(injShadow.Fset, dstFileShadow, astFileShadow, ptShadow.Call)
+	entryShadow := targetEntry{
+		dstCall: resCallShadow.Node.(*dst.CallExpr),
+		point:   ptShadow,
+	}
+	if _, err := injShadow.liftCompositeLit(assignStmtShadow, entryShadow, astFileShadow, dstFileShadow); err == nil {
+		t.Fatal("expected generateZeroReturns error for shadowed type in liftCompositeLit")
+	}
 }
 
 func TestLiftControlInit_GenerateRewriteError(t *testing.T) {

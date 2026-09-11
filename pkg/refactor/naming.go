@@ -147,6 +147,11 @@ func NameForExpr(expr ast.Expr) string {
 	return toVariableName(typeName)
 }
 
+// unwrapType strips pointers, slices, and arrays to reach the underlying element type.
+//
+// t: The type to unwrap.
+//
+// Returns the root element type.
 func unwrapType(t types.Type) types.Type {
 	switch u := t.(type) {
 	case *types.Pointer:
@@ -159,6 +164,11 @@ func unwrapType(t types.Type) types.Type {
 	return t
 }
 
+// unwrapExpr strips star expressions and array/slice wrappers from an AST expression.
+//
+// e: The AST expression to unwrap.
+//
+// Returns the inner expression.
 func unwrapExpr(e ast.Expr) ast.Expr {
 	switch u := e.(type) {
 	case *ast.StarExpr:
@@ -169,13 +179,21 @@ func unwrapExpr(e ast.Expr) ast.Expr {
 	return e
 }
 
-// stripPackagePath handles cleanup for basic type string representation if needed
+// stripPackagePath handles cleanup for basic type string representation if needed.
+//
+// s: The type name string.
+//
+// Returns the clean type name string.
 func stripPackagePath(s string) string {
 	// For "string" it returns "string". for "pkg.Type" it returns "pkg.Type".
 	return s
 }
 
-// toVariableName converts "MyStruct" -> "myStruct", "ID" -> "id", "APIClient" -> "apiClient"
+// toVariableName converts PascalCase names to camelCase variable names (e.g. MyStruct -> myStruct).
+//
+// s: The input PascalCase type name.
+//
+// Returns the camelCase variable name.
 func toVariableName(s string) string {
 	if s == "" {
 		return "v"

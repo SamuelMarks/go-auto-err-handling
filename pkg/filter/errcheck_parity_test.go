@@ -76,7 +76,7 @@ fmt.Fprintf(os.Stderr)
 
 // TestParseIgnorePackages verifies legacy ignore flag parsing.
 func TestParseIgnorePackages(t *testing.T) {
-	ignore := "fmt:Print.*, bytes"
+	ignore := "fmt:Print.*, bytes:"
 	ignorePkg := "os, io"
 
 	m, err := ParseIgnorePackages(ignore, ignorePkg)
@@ -207,6 +207,136 @@ func run() {
 	}
 	if _, ok := WalkThroughEmbeddedInterfaces(info, &ast.SelectorExpr{}); ok {
 		t.Error("expected false for unmapped selector")
+	}
+}
+
+// TestFilter_ConcreteStructEmbeddingInterface verifies that both concrete struct names
+// and embedded interface names match when a struct embeds an interface.
+func TestFilter_ConcreteStructEmbeddingInterface(t *testing.T) {
+	src := `package main
+
+import "io"
+
+type MyWriter struct {
+	io.Writer
+}
+
+func run(mw *MyWriter) {
+	mw.Write([]byte("data"))
+}
+`
+	_, file, info := parseAndTypeCheck(t, src)
+
+	var writeCall *ast.CallExpr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Write" {
+				writeCall = c
+			}
+		}
+		return true
+	})
+
+	if writeCall == nil {
+		t.Fatal("expected writeCall to be found")
+	}
+
+	// 1. Match by concrete struct method name
+	fltConcrete := New(nil, nil)
+	fltConcrete.SetExactSymbols([]string{"(*main.MyWriter).Write"})
+	if !fltConcrete.MatchesCall(info, writeCall) {
+		t.Error("expected (*main.MyWriter).Write to match through exact concrete symbol")
+	}
+
+	// 2. Match by embedded interface method name
+	fltIface := New(nil, nil)
+	fltIface.SetExactSymbols([]string{"(io.Writer).Write"})
+	if !fltIface.MatchesCall(info, writeCall) {
+		t.Error("expected (io.Writer).Write to match through embedded interface symbol")
+	}
+}
+
+// TestFilter_MethodWithArgMatching verifies method receiver exclusion with argument type matching.
+func TestFilter_MethodWithArgMatching(t *testing.T) {
+	src := `package main
+
+import (
+	"bytes"
+	"io"
+)
+
+type CustomWriter struct{}
+
+func (cw *CustomWriter) WriteTo(w io.Writer) error {
+	return nil
+}
+
+func run() {
+	var cw CustomWriter
+	var buf bytes.Buffer
+	cw.WriteTo(&buf)
+}
+`
+	_, file, info := parseAndTypeCheck(t, src)
+
+	var call *ast.CallExpr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "WriteTo" {
+				call = c
+			}
+		}
+		return true
+	})
+
+	if call == nil {
+		t.Fatal("expected WriteTo call to be found")
+	}
+
+	flt := New(nil, nil)
+	flt.SetExactSymbols([]string{"(*main.CustomWriter).WriteTo(*bytes.Buffer)"})
+	if !flt.MatchesCall(info, call) {
+		t.Error("expected (*main.CustomWriter).WriteTo(*bytes.Buffer) to match")
+	}
+
+	fltDifferentArg := New(nil, nil)
+	fltDifferentArg.SetExactSymbols([]string{"(*main.CustomWriter).WriteTo(*strings.Builder)"})
+	if fltDifferentArg.MatchesCall(info, call) {
+		t.Error("expected (*main.CustomWriter).WriteTo(*strings.Builder) NOT to match")
+	}
+}
+
+// TestFilter_ArgNameIdent verifies argName with dot-imported or direct ident for os.Stdout.
+func TestFilter_ArgNameIdent(t *testing.T) {
+	src := `package main
+
+import . "os"
+import "fmt"
+
+func run() {
+	fmt.Fprintln(Stdout, "data")
+}
+`
+	_, file, info := parseAndTypeCheck(t, src)
+
+	var call *ast.CallExpr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Fprintln" {
+				call = c
+			}
+		}
+		return true
+	})
+
+	if call == nil {
+		t.Fatal("expected Fprintln call to be found")
+	}
+
+	flt := New(nil, nil)
+	flt.SetExactSymbols([]string{"fmt.Fprintln(os.Stdout)"})
+	if !flt.MatchesCall(info, call) {
+		t.Error("expected fmt.Fprintln(os.Stdout) to match with dot-imported Stdout")
 	}
 }
 
@@ -361,5 +491,83 @@ func TestFilter_PackageIgnoreMatch(t *testing.T) {
 	}
 	if flt.matchesPackageIgnore(fnNormal) {
 		t.Error("expected fnNormal not to be ignored")
+	}
+
+	// Nil func
+	if flt.matchesPackageIgnore(nil) {
+		t.Error("expected false for nil func")
+	}
+
+	// Nil pkg on func
+	fnNoPkg := types.NewFunc(token.NoPos, nil, "NoPkg", nil)
+	if flt.matchesPackageIgnore(fnNoPkg) {
+		t.Error("expected false for func without package")
+	}
+}
+
+// TestFilter_PackageAgnosticIgnore tests -ignore regex without package colon.
+func TestFilter_PackageAgnosticIgnore(t *testing.T) {
+	flt := New(nil, nil)
+	re, err := ParseIgnorePackages("Close.*", "")
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	flt.SetIgnorePackages(re)
+
+	pkg1 := types.NewPackage("net/http", "http")
+	fnClose := types.NewFunc(token.NoPos, pkg1, "CloseIdleConnections", nil)
+	fnDo := types.NewFunc(token.NoPos, pkg1, "Do", nil)
+
+	if !flt.matchesPackageIgnore(fnClose) {
+		t.Error("expected CloseIdleConnections to be ignored by package-agnostic regex")
+	}
+	if flt.matchesPackageIgnore(fnDo) {
+		t.Error("expected Do not to be ignored")
+	}
+}
+
+// TestFilter_MatchesASTFile tests MatchesASTFile with nil, unignored, and generated comments.
+func TestFilter_MatchesASTFile(t *testing.T) {
+	flt := New(nil, nil)
+
+	// nil file
+	if flt.MatchesASTFile(nil) {
+		t.Error("expected false for nil file")
+	}
+
+	f := &ast.File{
+		Comments: []*ast.CommentGroup{
+			{
+				List: []*ast.Comment{
+					{Text: "// Code generated by protoc-gen-go. DO NOT EDIT."},
+				},
+			},
+		},
+	}
+
+	// ignoreGenerated is false
+	flt.SetIgnoreGenerated(false)
+	if flt.MatchesASTFile(f) {
+		t.Error("expected false when ignoreGenerated is false")
+	}
+
+	// ignoreGenerated is true
+	flt.SetIgnoreGenerated(true)
+	if !flt.MatchesASTFile(f) {
+		t.Error("expected true when ignoreGenerated is true and generated header present")
+	}
+
+	// Normal comment
+	fNormal := &ast.File{
+		Comments: []*ast.CommentGroup{
+			{
+				List: []*ast.Comment{
+					{Text: "// Just a normal comment"},
+				},
+			},
+		},
+	}
+	if flt.MatchesASTFile(fNormal) {
+		t.Error("expected false for normal file comment")
 	}
 }

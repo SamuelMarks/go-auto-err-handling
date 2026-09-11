@@ -15,11 +15,16 @@ var version = "dev"
 // runFn and fatalf are package-level hooks to simplify testing main behavior.
 var runFn = run
 var fatalf = log.Fatal
+var exitFn = os.Exit
 
 // main is the CLI entry point.
-// It executes the runner and handles fatal errors by exiting with status 1.
+// It executes the runner and handles fatal errors (including check failures) by exiting with the appropriate code.
 func main() {
 	if err := runFn(os.Args[1:], os.Stdout); err != nil {
+		if ec, ok := err.(interface{ ExitCode() int }); ok {
+			exitFn(ec.ExitCode())
+			return
+		}
 		fatalf(err)
 	}
 }

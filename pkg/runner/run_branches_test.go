@@ -2,6 +2,8 @@ package runner
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/analysis"
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/filter"
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/rewrite"
+	"github.com/dave/dst"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -213,5 +217,120 @@ func TestHasErrorReturn_And_IsError(t *testing.T) {
 	nonErr := types.Typ[types.Int]
 	if isError(nonErr) {
 		t.Error("expected false for int")
+	}
+}
+
+func TestRun_StrictErrcheck(t *testing.T) {
+	hooks := saveRunnerHooks()
+	defer hooks.restore()
+
+	var detectedFilter *filter.Filter
+	loadPackagesFn = func([]string, string, bool) ([]*packages.Package, error) {
+		return []*packages.Package{{}}, nil
+	}
+	detectWithOptionsFn = func(pkgs []*packages.Package, opts analysis.DetectOptions) ([]analysis.InjectionPoint, error) {
+		detectedFilter = opts.Filter
+		return nil, nil
+	}
+
+	err := Run(Options{
+		UseDefaultExclusions: true,
+		StrictErrcheck:       true,
+	})
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if detectedFilter == nil {
+		t.Fatal("expected filter to be passed to detectWithOptionsFn")
+	}
+}
+
+func TestRun_ApplyRefactorsHookErrors(t *testing.T) {
+	hooks := saveRunnerHooks()
+	defer hooks.restore()
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\nfunc foo() {}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fnObj := types.NewFunc(f.Decls[0].Pos(), types.NewPackage("main", "main"), "foo", types.NewSignatureType(nil, nil, nil, nil, nil, false))
+	info := &types.Info{
+		Types: make(map[ast.Expr]types.TypeAndValue),
+		Defs: map[*ast.Ident]types.Object{
+			f.Decls[0].(*ast.FuncDecl).Name: fnObj,
+		},
+	}
+
+	loadPackagesFn = func([]string, string, bool) ([]*packages.Package, error) {
+		return []*packages.Package{{
+			Fset:      fset,
+			Syntax:    []*ast.File{f},
+			TypesInfo: info,
+		}}, nil
+	}
+
+	call := &ast.CallExpr{Fun: ast.NewIdent("foo")}
+	detectFn = func([]*packages.Package, *filter.Filter, bool) ([]analysis.InjectionPoint, error) {
+		return []analysis.InjectionPoint{
+			{
+				Pkg:  &packages.Package{Fset: fset, TypesInfo: info},
+				File: f,
+				Call: call,
+				Pos:  f.Decls[0].Pos(),
+				Stmt: &ast.ExprStmt{X: call},
+			},
+		}, nil
+	}
+
+	// 1. checkComplianceFn error
+	checkComplianceFn = func(*analysis.InterfaceRegistry, *types.Func) ([]analysis.InterfaceConflict, error) {
+		return nil, errors.New("compliance error")
+	}
+	if err := Run(Options{EnableNonExistingErr: true}); err == nil {
+		t.Error("expected compliance error")
+	}
+
+	// 2. addErrorToSignatureFn error
+	checkComplianceFn = func(*analysis.InterfaceRegistry, *types.Func) ([]analysis.InterfaceConflict, error) {
+		return nil, nil
+	}
+	addErrorToSignatureFn = func(*token.FileSet, *ast.FuncDecl) (bool, error) {
+		return false, errors.New("signature error")
+	}
+	if err := Run(Options{EnableNonExistingErr: true}); err == nil {
+		t.Error("expected signature error")
+	}
+
+	// 3. addErrorToSignatureDSTFn error
+	addErrorToSignatureFn = func(*token.FileSet, *ast.FuncDecl) (bool, error) {
+		return true, nil
+	}
+	findDstNodeFn = func(*token.FileSet, *dst.File, *ast.File, ast.Node) (rewrite.DstMapResult, error) {
+		return rewrite.DstMapResult{Node: &dst.FuncDecl{}}, nil
+	}
+	addErrorToSignatureDSTFn = func(*dst.FuncDecl) (bool, error) {
+		return false, errors.New("dst sig error")
+	}
+	if err := Run(Options{EnableNonExistingErr: true}); err == nil {
+		t.Error("expected dst sig error")
+	}
+
+	// 4. logFallbackFn error when conflicts exist
+	f, _ = parser.ParseFile(fset, "main.go", "package main\nfunc custom() {}\n", 0)
+	sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+	fnObj = types.NewFunc(token.NoPos, types.NewPackage("main", "main"), "custom", sig)
+	info.Defs = map[*ast.Ident]types.Object{
+		f.Decls[0].(*ast.FuncDecl).Name: fnObj,
+	}
+	checkComplianceFn = func(*analysis.InterfaceRegistry, *types.Func) ([]analysis.InterfaceConflict, error) {
+		return []analysis.InterfaceConflict{{}}, nil
+	}
+	logFallbackFn = func(*rewrite.Injector, *dst.File, *ast.File, analysis.InjectionPoint) (bool, error) {
+		return false, errors.New("log fallback error")
+	}
+	if err := Run(Options{EnableNonExistingErr: true}); err == nil {
+		t.Error("expected log fallback error")
 	}
 }

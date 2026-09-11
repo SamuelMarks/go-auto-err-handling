@@ -3,6 +3,7 @@ package cli
 import (
 	"io"
 	"log"
+	"os"
 	"strings"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/runner"
@@ -14,6 +15,9 @@ var RunRunner = runner.Run
 
 // KongNew is a test hook for swapping the Kong parser constructor.
 var KongNew = kong.New
+
+// stdinReader is a test hook for swapping standard input.
+var stdinReader io.Reader = os.Stdin
 
 // Run parses arguments and executes the analysis runner.
 //
@@ -31,12 +35,13 @@ func Run(args []string, stdout io.Writer, version string) error {
 		kong.Vars{"version": version},
 	)
 	if err != nil {
-		return err
+		return NewExitError(ExitFatalError, err)
 	}
 
-	_, err = parser.Parse(args)
+	normalizedArgs := NormalizeArgs(args)
+	_, err = parser.Parse(normalizedArgs)
 	if err != nil {
-		return err
+		return NewExitError(ExitFatalError, err)
 	}
 
 	log.SetOutput(stdout)
@@ -53,13 +58,30 @@ func Run(args []string, stdout io.Writer, version string) error {
 		}
 	}
 
+	recursive := !cfg.NoRecursive
+	if cfg.StrictErrcheck {
+		recursive = false
+	}
+
+	check := cfg.Check
+	if cfg.StrictErrcheck {
+		check = true
+	}
+
+	var errcheckReader io.Reader
+	fromErrcheck := cfg.FromErrcheck
+	if fromErrcheck == "-" {
+		errcheckReader = stdinReader
+		fromErrcheck = ""
+	}
+
 	// Map CLI Config to Library Options.
 	opts := runner.Options{
 		EnablePreexistingErr: cfg.EnablePreexistingErr,
 		EnableNonExistingErr: cfg.EnableNonExistingErr,
 		EnableThirdPartyErr:  cfg.EnableThirdPartyErr,
 		EnableTestRefactor:   cfg.EnableTestRefactor,
-		Check:                cfg.Check,
+		Check:                check,
 		ExcludeGlob:          cfg.ExcludeGlob,
 		ExcludeSymbolGlob:    cfg.ExcludeSymbolGlob,
 		DryRun:               cfg.DryRun,
@@ -70,9 +92,10 @@ func Run(args []string, stdout io.Writer, version string) error {
 		ErrorTemplate:        cfg.ErrorTemplate,
 		PanicToReturn:        cfg.PanicToReturn,
 		RetainPanics:         cfg.RetainPanics,
-		Recursive:            !cfg.NoRecursive,
+		Recursive:            recursive,
 		Blank:                cfg.Blank,
 		Asserts:              cfg.Asserts,
+		StrictErrcheck:       cfg.StrictErrcheck,
 		IgnoreTests:          cfg.IgnoreTests,
 		IgnoreGenerated:      cfg.IgnoreGenerated,
 		Exclude:              cfg.Exclude,
@@ -83,6 +106,8 @@ func Run(args []string, stdout io.Writer, version string) error {
 		Verbose:              cfg.Verbose,
 		Ignore:               cfg.Ignore,
 		IgnorePkg:            cfg.IgnorePkg,
+		FromErrcheck:         fromErrcheck,
+		ErrcheckReader:       errcheckReader,
 		Stdout:               stdout,
 	}
 

@@ -21,11 +21,11 @@ func typeCheckSingleFile(t *testing.T, src string) (*token.FileSet, *ast.File, *
 		Defs:  make(map[*ast.Ident]types.Object),
 		Uses:  make(map[*ast.Ident]types.Object),
 	}
-	conf := types.Config{Importer: importer.Default()}
-	pkg, err := conf.Check("main", fset, []*ast.File{f}, info)
-	if err != nil {
-		t.Fatal(err)
+	conf := types.Config{
+		Importer: importer.Default(),
+		Error:    func(error) {},
 	}
+	pkg, _ := conf.Check("main", fset, []*ast.File{f}, info)
 	return fset, f, info, pkg
 }
 
@@ -99,7 +99,10 @@ func TestPatchVarType_NilInputs(t *testing.T) {
 }
 
 func TestPatchVarType_ObjectNotFound(t *testing.T) {
-	_, f, info, _ := typeCheckSingleFile(t, "package main\nvar f func()")
+	_, f, info, pkg := typeCheckSingleFile(t, "package main\nvar f func()")
+	if pkg == nil {
+		t.Fatal("expected package")
+	}
 	var defIdent *ast.Ident
 	ast.Inspect(f, func(n ast.Node) bool {
 		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) > 0 {

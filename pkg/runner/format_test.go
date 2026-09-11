@@ -60,7 +60,10 @@ fmt.Println(x)
 }`
 
 	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, "main.go", src, 0)
+	f, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	outBytes, err := formatAST(fset, f, "main.go")
 	if err != nil {
@@ -89,14 +92,17 @@ func main() {
 }
 `
 	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, "main.go", src, 0)
+	f, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// imports.Process usually does NOT fail on missing imports it can't resolve;
 	// it just leaves them alone. It fails on syntax errors in input bytes.
 	// Since format.Node produces valid syntax from valid AST, this is hard to trigger failure
 	// unless we mess up the filename or similar.
 
-	_, err := formatAST(fset, f, "main.go")
+	_, err = formatAST(fset, f, "main.go")
 	if err != nil {
 		// It shouldn't error just for missing pkg
 		t.Fatalf("formatAST unexpectedly failed on unknown pkg: %v", err)
@@ -106,7 +112,10 @@ func main() {
 // TestFormatAST_Empty ensures empty AST/File works.
 func TestFormatAST_Empty(t *testing.T) {
 	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, "empty.go", "package empty", 0)
+	f, err := parser.ParseFile(fset, "empty.go", "package empty", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var buf bytes.Buffer
 	if err := formatASTToBuf(fset, f, "empty.go", &buf); err != nil {

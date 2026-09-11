@@ -215,6 +215,14 @@ func (i *Injector) rewriteDefersInDST(body *dst.BlockStmt, astDefers []*ast.Defe
 	return i.rewriteDstDefersList(body, dstDefers, dstFile, errName)
 }
 
+// rewriteDstDefersList rewrites a list of defer statements in a function body to use errors.Join.
+//
+// body: The function block statement.
+// dstDefers: The defer statements to rewrite.
+// dstFile: The DST file receiving imports.
+// errName: The error variable name.
+//
+// Returns true if any statement was modified.
 func (i *Injector) rewriteDstDefersList(body *dst.BlockStmt, dstDefers []*dst.DeferStmt, dstFile *dst.File, errName string) bool {
 	changed := false
 	for _, dstDefer := range dstDefers {
@@ -301,6 +309,11 @@ func (i *Injector) normalizeToNakedReturns(body *dst.BlockStmt, results *dst.Fie
 	}, nil)
 }
 
+// hasAnonymousReturnsDST checks if a function has unnamed return values.
+//
+// ft: The DST function type to inspect.
+//
+// Returns true if any return parameter is unnamed.
 func hasAnonymousReturnsDST(ft *dst.FuncType) bool {
 	if ft.Results == nil {
 		return false
@@ -313,6 +326,11 @@ func hasAnonymousReturnsDST(ft *dst.FuncType) bool {
 	return false
 }
 
+// getErrorReturnNameDST retrieves the identifier name of the error return variable.
+//
+// ft: The DST function type.
+//
+// Returns the error parameter name, or empty string if not found.
 func (i *Injector) getErrorReturnNameDST(ft *dst.FuncType) string {
 	if ft.Results == nil {
 		return ""
@@ -331,6 +349,11 @@ func (i *Injector) getErrorReturnNameDST(ft *dst.FuncType) string {
 	return lastErrName
 }
 
+// isErrorDstExpr checks if a DST expression represents the standard error type.
+//
+// expr: The DST expression to inspect.
+//
+// Returns true if expr is an identifier named "error".
 func isErrorDstExpr(expr dst.Expr) bool {
 	if id, ok := expr.(*dst.Ident); ok {
 		return id.Name == "error"
@@ -338,6 +361,12 @@ func isErrorDstExpr(expr dst.Expr) bool {
 	return false
 }
 
+// generateDeferRewriteDST creates a new defer statement that joins errors via errors.Join.
+//
+// originalCall: The call expression being deferred.
+// errName: The error variable name.
+//
+// Returns the newly constructed defer statement.
 func (i *Injector) generateDeferRewriteDST(originalCall *dst.CallExpr, errName string) *dst.DeferStmt {
 	callClone := dst.Clone(originalCall).(*dst.CallExpr)
 

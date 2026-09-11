@@ -66,7 +66,10 @@ func runTool(path string, isDryRun, isCheck bool) error {
 	return runner.Run(opts)
 }
 
-func main() {}
+// main is the required executable entry point for C shared library builds.
+func main() {
+	return
+}
 
 // test helpers to bridge cgo calls for tests without needing cgo in the _test.go file.
 

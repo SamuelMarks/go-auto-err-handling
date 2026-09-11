@@ -165,6 +165,14 @@ func RenderTemplateDST(tmpl string, zeroExprs []dst.Expr, errName string, funcNa
 	return returnResults, uniqueStrings(importsFound), nil
 }
 
+// applyTemplateReplacement substitutes {return-zero}, {func_name}, and err placeholders in error templates.
+//
+// tmpl: The raw template string.
+// zerosStr: The formatted comma-separated zero value expressions string.
+// funcName: The name of the function returning the error.
+// errName: The error variable name.
+//
+// Returns the fully expanded template string.
 func applyTemplateReplacement(tmpl, zerosStr, funcName, errName string) string {
 	processed := tmpl
 	if zerosStr == "" {
@@ -182,6 +190,11 @@ func applyTemplateReplacement(tmpl, zerosStr, funcName, errName string) string {
 	return processed
 }
 
+// uniqueStrings removes duplicate string entries while preserving order.
+//
+// s: The input string slice.
+//
+// Returns a slice with unique strings.
 func uniqueStrings(s []string) []string {
 	seen := make(map[string]struct{})
 	var out []string

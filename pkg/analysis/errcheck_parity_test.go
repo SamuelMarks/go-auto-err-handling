@@ -246,6 +246,7 @@ func main() {
 	// - anyVal.(string) (ExprStmt)
 	// - s3 := anyVal.(string)
 	// - s4, _ := anyVal.(string)
+	// - x, y = a.(int), b.(string) (2 points: a.(int) and b.(string))
 	// - _, _ = a.(int), b.(string) (2 points: a.(int) and b.(string))
 	ptsEnabled, err := DetectWithOptions(pkgs, DetectOptions{
 		CheckBlank:   true,
@@ -255,8 +256,8 @@ func main() {
 		t.Fatalf("detect enabled failed: %v", err)
 	}
 
-	if len(ptsEnabled) != 7 {
-		t.Fatalf("expected 7 assert points, got %d", len(ptsEnabled))
+	if len(ptsEnabled) != 9 {
+		t.Fatalf("expected 9 assert points, got %d", len(ptsEnabled))
 	}
 	for _, pt := range ptsEnabled {
 		if pt.Kind != KindTypeAssert {
@@ -375,5 +376,114 @@ func TestVisitorHelpersEdgeCases(t *testing.T) {
 	}
 	if isGlobalErrorIgnored(info, vSpecNonBlank, 0, recCall) {
 		t.Error("expected isGlobalErrorIgnored to be false for non-blank recover")
+	}
+}
+
+// TestDetectWithOptions_StrictVsSuperpower verifies that StrictErrcheck restricts detection
+// to the standard 5 statement types, ignoring method chains, conditionals, and composite literals.
+func TestDetectWithOptions_StrictVsSuperpower(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/strictsuper\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	src := []byte(`package main
+
+import "errors"
+
+type S struct { F error }
+
+type CustomErr struct{}
+func (CustomErr) Error() string { return "custom" }
+func (CustomErr) Method() {}
+
+func fail() error { return errors.New("err") }
+func failCustom() CustomErr { return CustomErr{} }
+
+func retS() *S {
+	// Return composite literal: detected in superpower mode, skipped in strict mode
+	return &S{F: fail()}
+}
+
+func main() {
+	// 1. Bare ExprStmt: always detected
+	fail()
+
+	// 2. Method chain: detected in superpower mode, skipped in strict mode
+	failCustom().Method()
+}
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("failed to load packages: %v", err)
+	}
+
+	// In Strict mode: only the bare fail() ExprStmt should be detected (1 error)
+	ptsStrict, err := DetectWithOptions(pkgs, DetectOptions{
+		StrictErrcheck: true,
+	})
+	if err != nil {
+		t.Fatalf("strict detect failed: %v", err)
+	}
+	if len(ptsStrict) != 1 {
+		t.Fatalf("expected 1 error in strict mode (only ExprStmt fail()), got %d", len(ptsStrict))
+	}
+
+	// In Superpower mode: bare fail(), method chain, and return composite should all be detected (3 errors)
+	ptsSuper, err := DetectWithOptions(pkgs, DetectOptions{
+		StrictErrcheck: false,
+	})
+	if err != nil {
+		t.Fatalf("superpower detect failed: %v", err)
+	}
+	if len(ptsSuper) != 3 {
+		t.Fatalf("expected 3 errors in superpower mode, got %d", len(ptsSuper))
+	}
+}
+
+// TestDetectWithOptions_CallLparenPosition verifies that call expressions report call.Lparen position.
+func TestDetectWithOptions_CallLparenPosition(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/parenpos\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	// fail() starts at col 2, but "(" is at col 6.
+	src := []byte(`package main
+
+import "errors"
+
+func fail() error { return errors.New("err") }
+
+func main() {
+	fail()
+}
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("failed to load packages: %v", err)
+	}
+
+	pts, err := DetectWithOptions(pkgs, DetectOptions{})
+	if err != nil {
+		t.Fatalf("detect failed: %v", err)
+	}
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 point, got %d", len(pts))
+	}
+
+	pos := pkgs[0].Fset.Position(pts[0].Pos)
+	if pos.Column != 6 {
+		t.Errorf("expected column 6 (opening paren '(' of fail()), got %d", pos.Column)
 	}
 }

@@ -2,11 +2,13 @@ package refactor
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"testing"
 
 	"github.com/dave/dst"
+	"github.com/dave/dst/decorator"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -201,4 +203,70 @@ func TestLiftCallAndCheck_IsNameSafe(t *testing.T) {
 	// 3. scope is nil
 	ctx.scope = nil
 	_ = liftCallAndCheck(ctx, call, false)
+}
+
+func TestHandleEntryPoint_MapError(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\nfunc main() { x := 1 }", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := &packages.Package{
+		Fset:   fset,
+		Syntax: []*ast.File{f},
+	}
+	dec := decorator.NewDecorator(fset)
+	dstFile, err := dec.DecorateFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fakeStmt := &ast.ExprStmt{X: &ast.Ident{NamePos: f.Pos() + 1, Name: "fake"}}
+	call := &ast.CallExpr{Fun: &ast.Ident{NamePos: f.Pos() + 1, Name: "fake"}}
+
+	// 1. Stmt map error
+	err = HandleEntryPoint(pkg, dstFile, call, fakeStmt, "log-fatal")
+	if err == nil {
+		t.Error("expected stmt map error")
+	}
+
+	// 2. Call map error
+	validStmt := f.Decls[0].(*ast.FuncDecl).Body.List[0]
+	err = HandleEntryPoint(pkg, dstFile, call, validStmt, "log-fatal")
+	if err == nil {
+		t.Error("expected call map error")
+	}
+}
+
+func TestHandleTestError_MapError(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", "package main\nfunc TestX(t *testing.T) { x := 1 }", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := &packages.Package{
+		Fset:   fset,
+		Syntax: []*ast.File{f},
+	}
+	dec := decorator.NewDecorator(fset)
+	dstFile, err := dec.DecorateFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fakeStmt := &ast.ExprStmt{X: &ast.Ident{NamePos: f.Pos() + 1, Name: "fake"}}
+	call := &ast.CallExpr{Fun: &ast.Ident{NamePos: f.Pos() + 1, Name: "fake"}}
+
+	// 1. Stmt map error
+	err = HandleTestError(pkg, dstFile, call, fakeStmt, "t")
+	if err == nil {
+		t.Error("expected stmt map error")
+	}
+
+	// 2. Call map error
+	validStmt := f.Decls[0].(*ast.FuncDecl).Body.List[0]
+	err = HandleTestError(pkg, dstFile, call, validStmt, "t")
+	if err == nil {
+		t.Error("expected call map error")
+	}
 }

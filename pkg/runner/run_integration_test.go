@@ -49,7 +49,10 @@ func main() {
 		t.Fatalf("failed to create main.go: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
 	if err := os.Chdir(tmpDir); err != nil {
 		t.Fatalf("failed to chdir: %v", err)
 	}
@@ -116,10 +119,17 @@ func do() {
 	panic(errors.New("fail"))
 }
 `
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(src), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(src), 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("failed to chdir: %v", err)
+	}
 	defer func() { _ = os.Chdir(oldWd) }()
 
 	opts := Options{
@@ -131,7 +141,10 @@ func do() {
 		t.Fatalf("Run failed: %v", err)
 	}
 
-	content, _ := os.ReadFile("main.go")
+	content, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("failed to read main.go: %v", err)
+	}
 	code := string(content)
 
 	if !strings.Contains(code, "func do() error") {
@@ -144,7 +157,9 @@ func do() {
 
 func TestRunner_SubtestTableDriven(t *testing.T) {
 	tmpDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module subtest\ngo 1.22\n"), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module subtest\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
 
 	// Combine into one test file to avoid package loading issues in temp env
 	srcTest := `package main
@@ -156,10 +171,17 @@ func TestSomething(t *testing.T) {
 	})
 }
 `
-	_ = os.WriteFile(filepath.Join(tmpDir, "main_test.go"), []byte(srcTest), 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main_test.go"), []byte(srcTest), 0644); err != nil {
+		t.Fatalf("failed to write main_test.go: %v", err)
+	}
 
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to getwd: %v", err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatalf("failed to chdir: %v", err)
+	}
 	defer func() { _ = os.Chdir(oldWd) }()
 
 	opts := Options{
@@ -173,7 +195,10 @@ func TestSomething(t *testing.T) {
 		t.Fatalf("Run failed: %v", err)
 	}
 
-	content, _ := os.ReadFile("main_test.go")
+	content, err := os.ReadFile("main_test.go")
+	if err != nil {
+		t.Fatalf("failed to read main_test.go: %v", err)
+	}
 	code := string(content)
 
 	if !strings.Contains(code, "t.Fatal(err)") {

@@ -33,17 +33,20 @@ func ParseIgnorePackages(ignore, ignorePkg string) (map[string]*regexp.Regexp, e
 			if pair == "" {
 				continue
 			}
-			parts := strings.SplitN(pair, ":", 2)
-			pkg := strings.TrimSpace(parts[0])
-			pattern := ".*"
-			if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-				pattern = strings.TrimSpace(parts[1])
+			colonIndex := strings.Index(pair, ":")
+			var pkg, re string
+			if colonIndex == -1 {
+				pkg = ""
+				re = pair
+			} else {
+				pkg = strings.TrimSpace(pair[:colonIndex])
+				re = strings.TrimSpace(pair[colonIndex+1:])
 			}
-			re, err := regexp.Compile(pattern)
+			regex, err := regexp.Compile(re)
 			if err != nil {
-				return nil, fmt.Errorf("invalid ignore pattern for package %q (%s): %w", pkg, pattern, err)
+				return nil, fmt.Errorf("invalid ignore pattern for package %q (%s): %w", pkg, re, err)
 			}
-			result[pkg] = re
+			result[pkg] = regex
 		}
 	}
 

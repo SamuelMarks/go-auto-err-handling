@@ -74,7 +74,10 @@ type Config struct {
 	Blank bool `name:"blank" help:"If true, check for errors assigned to blank identifier." default:"false"`
 
 	// Asserts enables checking for ignored type assertion results.
-	Asserts bool `name:"asserts" help:"If true, check for ignored type assertion results." default:"false"`
+	Asserts bool `name:"asserts" aliases:"assert" help:"If true, check for ignored type assertion results." default:"false"`
+
+	// StrictErrcheck enforces strict errcheck parity (exact default exclusions, strict flags).
+	StrictErrcheck bool `name:"strict-errcheck" help:"Enforce strict errcheck parity (exact default exclusions, strict flags)." default:"false"`
 
 	// IgnoreTests disables checking of _test.go files.
 	IgnoreTests bool `name:"ignoretests" help:"If true, checking of _test.go files is disabled." default:"false"`
@@ -105,6 +108,9 @@ type Config struct {
 
 	// IgnorePkg specifies legacy comma-separated list of package paths to ignore.
 	IgnorePkg string `name:"ignorepkg" help:"Comma-separated list of package paths to ignore."`
+
+	// FromErrcheck specifies a file path (or '-' for stdin) containing errcheck output to auto-fix.
+	FromErrcheck string `name:"from-errcheck" help:"Path to file (or '-' for stdin) containing errcheck output to auto-fix."`
 
 	// Version prints the version information and exits.
 	Version kong.VersionFlag `name:"version" help:"Print version information and exit."`

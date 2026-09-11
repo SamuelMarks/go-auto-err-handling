@@ -81,6 +81,9 @@ type Options struct {
 	// Asserts enables checking for ignored type assertion results.
 	Asserts bool
 
+	// StrictErrcheck enforces strict errcheck parity (exact default exclusions, strict flags).
+	StrictErrcheck bool
+
 	// IgnoreTests disables checking of _test.go files.
 	IgnoreTests bool
 
@@ -114,6 +117,12 @@ type Options struct {
 	// Stdout writer for diagnostic output in check mode.
 	Stdout io.Writer
 
+	// FromErrcheck specifies a file path containing errcheck stdout to auto-fix.
+	FromErrcheck string
+
+	// ErrcheckReader provides an io.Reader containing errcheck stdout to auto-fix.
+	ErrcheckReader io.Reader
+
 	// Reporter collects statistics.
 	Reporter *report.Reporter
 }
@@ -145,20 +154,21 @@ func Run(opts Options) error {
 
 		var pkgs []*packages.Package
 		var err error
-		if len(opts.Tags) > 0 || opts.Mod != "" || opts.IgnoreTests {
+		if len(opts.Tags) > 0 || opts.Mod != "" || opts.IgnoreTests || opts.Check || opts.StrictErrcheck {
 			pkgs, err = loadPackagesWithOptionsFn(loader.LoadOptions{
-				Patterns:    opts.Paths,
-				Dir:         ".",
-				Recursive:   opts.Recursive,
-				Tags:        opts.Tags,
-				Mod:         opts.Mod,
-				IgnoreTests: opts.IgnoreTests,
+				Patterns:             opts.Paths,
+				Dir:                  ".",
+				Recursive:            opts.Recursive,
+				Tags:                 opts.Tags,
+				Mod:                  opts.Mod,
+				IgnoreTests:          opts.IgnoreTests,
+				FatalOnPackageErrors: opts.Check || opts.StrictErrcheck,
 			})
 		} else {
 			pkgs, err = loadPackagesFn(opts.Paths, ".", opts.Recursive)
 		}
 		if err != nil {
-			return fmt.Errorf("load failed: %w", err)
+			return NewFatalError(fmt.Errorf("load failed: %w", err))
 		}
 
 		if len(pkgs) == 0 {
@@ -170,13 +180,15 @@ func Run(opts Options) error {
 		var exactSymbols []string
 		if !opts.ExcludeOnly && opts.UseDefaultExclusions {
 			exactSymbols = append(exactSymbols, filter.GetDefaultExcludedSymbols()...)
-			globs = append(globs, filter.GetDefaults()...)
+			if !opts.StrictErrcheck && !opts.Check {
+				globs = append(globs, filter.GetDefaults()...)
+			}
 		}
 
 		if opts.Exclude != "" {
 			fileExcludes, err := filter.ReadExcludes(opts.Exclude)
 			if err != nil {
-				return fmt.Errorf("failed to read excludes file: %w", err)
+				return NewFatalError(fmt.Errorf("failed to read excludes file: %w", err))
 			}
 			exactSymbols = append(exactSymbols, fileExcludes...)
 		}
@@ -189,33 +201,50 @@ func Run(opts Options) error {
 		if opts.Ignore != "" || opts.IgnorePkg != "" {
 			ignoreMap, err := filter.ParseIgnorePackages(opts.Ignore, opts.IgnorePkg)
 			if err != nil {
-				return fmt.Errorf("failed to parse ignore packages: %w", err)
+				return NewFatalError(fmt.Errorf("failed to parse ignore packages: %w", err))
 			}
 			flt.SetIgnorePackages(ignoreMap)
 		}
 
 		registry := newInterfaceRegistryFn(pkgs)
 
+		if opts.FromErrcheck != "" && opts.ErrcheckReader == nil {
+			f, oErr := os.Open(opts.FromErrcheck)
+			if oErr != nil {
+				return NewFatalError(fmt.Errorf("failed to open errcheck file: %w", oErr))
+			}
+			defer f.Close()
+			opts.ErrcheckReader = f
+		}
+
 		var points []analysis.InjectionPoint
-		if opts.Blank || opts.Asserts {
+		if opts.ErrcheckReader != nil {
+			parser := analysis.NewErrcheckParser(pkgs)
+			pts, pErr := parser.Parse(opts.ErrcheckReader)
+			if pErr != nil {
+				return NewFatalError(fmt.Errorf("parsing errcheck input failed: %w", pErr))
+			}
+			points = pts
+		} else if opts.Blank || opts.Asserts || opts.StrictErrcheck || opts.Check {
 			points, err = detectWithOptionsFn(pkgs, analysis.DetectOptions{
-				Filter:       flt,
-				Debug:        opts.DryRun || opts.Verbose,
-				CheckBlank:   opts.Blank,
-				CheckAsserts: opts.Asserts,
+				Filter:         flt,
+				Debug:          opts.DryRun || opts.Verbose,
+				CheckBlank:     opts.Blank,
+				CheckAsserts:   opts.Asserts,
+				StrictErrcheck: opts.StrictErrcheck,
 			})
 		} else {
 			points, err = detectFn(pkgs, flt, opts.DryRun)
 		}
 		if err != nil {
-			return fmt.Errorf("analysis failed: %w", err)
+			return NewFatalError(fmt.Errorf("analysis failed: %w", err))
 		}
 
 		if opts.Check {
 			if len(points) > 0 {
 				log.Printf("[FAIL] Found %d unhandled errors.", len(points))
 				report.FormatErrors(opts.Stdout, pkgs, points, opts.AbsPath, opts.Verbose)
-				return fmt.Errorf("check failed: %d unhandled errors found", len(points))
+				return NewCheckError(len(points))
 			}
 			log.Println("[PASS] No unhandled errors.")
 			return nil
@@ -259,6 +288,7 @@ func Run(opts Options) error {
 	return nil
 }
 
+// dstManager coordinates DST file decorations, caching, and modifications.
 type dstManager struct {
 	pkgs     map[string]*packages.Package
 	cache    map[string]*dst.File
@@ -266,6 +296,11 @@ type dstManager struct {
 	modified map[string]bool
 }
 
+// newDstManager initializes a new dstManager tracking parsed DST files and modifications.
+//
+// pkgs: The loaded packages to track.
+//
+// Returns the initialized dstManager.
 func newDstManager(pkgs []*packages.Package) *dstManager {
 	m := &dstManager{
 		pkgs:     make(map[string]*packages.Package),
@@ -352,6 +387,14 @@ func (m *dstManager) Save() error {
 	return nil
 }
 
+// applyRefactors executes code rewrites across all discovered injection points according to runner options.
+//
+// mgr: The DST manager tracking AST-to-DST file transformations.
+// points: The injection points to remediate.
+// opts: The runner configuration options.
+// registry: The interface compliance registry.
+//
+// Returns the total number of applied modifications and any error encountered.
 func applyRefactors(mgr *dstManager, points []analysis.InjectionPoint, opts Options, registry *analysis.InterfaceRegistry) (int, error) {
 	totalChanges := 0
 
@@ -434,9 +477,15 @@ func applyRefactors(mgr *dstManager, points []analysis.InjectionPoint, opts Opti
 			}
 
 			fnObj := p.Pkg.TypesInfo.ObjectOf(ctx.Decl.Name).(*types.Func)
-			conflicts, _ := checkComplianceFn(registry, fnObj)
+			conflicts, err := checkComplianceFn(registry, fnObj)
+			if err != nil {
+				return totalChanges, err
+			}
 			if len(conflicts) > 0 {
-				applied, _ := logFallbackFn(injector, dstFile, p.File, p)
+				applied, err := logFallbackFn(injector, dstFile, p.File, p)
+				if err != nil {
+					return totalChanges, err
+				}
 				if applied {
 					totalChanges++
 					mgr.MarkModified(p.File)
@@ -444,12 +493,19 @@ func applyRefactors(mgr *dstManager, points []analysis.InjectionPoint, opts Opti
 				continue
 			}
 
-			changed, _ := addErrorToSignatureFn(p.Pkg.Fset, ctx.Decl)
+			changed, err := addErrorToSignatureFn(p.Pkg.Fset, ctx.Decl)
+			if err != nil {
+				return totalChanges, err
+			}
 			if changed {
 				patchSignatureFn(p.Pkg.TypesInfo, ctx.Decl, fnObj.Pkg())
-				res, _ := findDstNodeFn(mgr.fset, dstFile, p.File, ctx.Decl)
-				if dstDecl, ok := res.Node.(*dst.FuncDecl); ok {
-					_, _ = addErrorToSignatureDSTFn(dstDecl)
+				res, err := findDstNodeFn(mgr.fset, dstFile, p.File, ctx.Decl)
+				if err == nil {
+					if dstDecl, ok := res.Node.(*dst.FuncDecl); ok {
+						if _, err := addErrorToSignatureDSTFn(dstDecl); err != nil {
+							return totalChanges, err
+						}
+					}
 				}
 
 				applied, err := rewriteFileFn(injector, dstFile, p.File, []analysis.InjectionPoint{p})
@@ -498,7 +554,15 @@ func applyRefactors(mgr *dstManager, points []analysis.InjectionPoint, opts Opti
 	return totalChanges, nil
 }
 
+// isThirdParty tests whether an injection point's target function originates from an external package.
+//
+// p: The injection point to inspect.
+//
+// Returns true if the call targets an external third-party package.
 func isThirdParty(p analysis.InjectionPoint) bool {
+	if p.Call == nil || p.Call.Fun == nil {
+		return false
+	}
 	if p.Pkg == nil || p.Pkg.TypesInfo == nil {
 		return false
 	}
@@ -525,6 +589,11 @@ func init() {
 	errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 }
 
+// hasErrorReturn checks if any of the signature's return values implements the error interface.
+//
+// sig: The function or method signature.
+//
+// Returns true if at least one return value is an error type.
 func hasErrorReturn(sig *types.Signature) bool {
 	if sig == nil {
 		return false
@@ -541,6 +610,11 @@ func hasErrorReturn(sig *types.Signature) bool {
 	return false
 }
 
+// isError checks if the given type is or implements the standard error interface.
+//
+// t: The type to check.
+//
+// Returns true if t represents an error.
 func isError(t types.Type) bool {
 	if t == nil {
 		return false

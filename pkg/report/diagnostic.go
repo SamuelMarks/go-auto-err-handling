@@ -1,18 +1,23 @@
 package report
 
 import (
-	"bufio"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/analysis"
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/filter"
 	"golang.org/x/tools/go/packages"
 )
+
+// getwdHook allows stubbing os.Getwd in unit tests.
+var getwdHook = os.Getwd
 
 // FormatErrorLine formats a single diagnostic error line matching errcheck output format.
 //
@@ -32,6 +37,12 @@ func FormatErrorLine(fset *token.FileSet, point analysis.InjectionPoint, absPath
 	if absPath {
 		if abs, err := filepath.Abs(filename); err == nil {
 			filename = abs
+		}
+	} else {
+		if wd, err := getwdHook(); err == nil && wd != "" {
+			if rel, err := filepath.Rel(wd, filename); err == nil {
+				filename = rel
+			}
 		}
 	}
 
@@ -90,30 +101,84 @@ func FormatErrors(w io.Writer, pkgs []*packages.Package, points []analysis.Injec
 	}
 }
 
+var (
+	lineCacheMu sync.RWMutex
+	lineCache   = make(map[string][]string)
+)
+
+// ClearLineCache flushes the in-memory cache of file lines used for reporting.
+func ClearLineCache() {
+	lineCacheMu.Lock()
+	defer lineCacheMu.Unlock()
+	lineCache = make(map[string][]string)
+}
+
+// readLineAt reads and returns the 1-based line text from the specified file,
+// utilizing the in-memory line cache to avoid redundant disk reads.
+//
+// filename: The path to the source file.
+// targetLine: The 1-based target line number.
+//
+// Returns the line content as a string, or empty string if not found.
 func readLineAt(filename string, targetLine int) string {
 	if targetLine <= 0 || filename == "" {
 		return ""
 	}
-	f, err := os.Open(filename)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	current := 1
-	for scanner.Scan() {
-		if current == targetLine {
-			return scanner.Text()
+	lineCacheMu.RLock()
+	lines, found := lineCache[filename]
+	lineCacheMu.RUnlock()
+
+	if !found {
+		data, err := os.ReadFile(filename)
+		if err != nil {
+			return ""
 		}
-		current++
+		rawLines := strings.Split(string(data), "\n")
+		if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
+			rawLines = rawLines[:len(rawLines)-1]
+		}
+
+		lineCacheMu.Lock()
+		lineCache[filename] = rawLines
+		lines = rawLines
+		lineCacheMu.Unlock()
+	}
+
+	if targetLine-1 < len(lines) {
+		return lines[targetLine-1]
 	}
 	return ""
 }
 
+// selectorName determines the display identifier or method signature for verbose error reporting.
+//
+// point: The injection point to inspect.
+//
+// Returns the fully qualified or short symbol name for reporting.
 func selectorName(point analysis.InjectionPoint) string {
 	if point.Call != nil {
-		switch fun := point.Call.Fun.(type) {
+		baseFun := filter.BaseCallExpr(point.Call.Fun)
+		if point.Pkg != nil && point.Pkg.TypesInfo != nil {
+			info := point.Pkg.TypesInfo
+			switch fun := baseFun.(type) {
+			case *ast.SelectorExpr:
+				if obj := info.ObjectOf(fun.Sel); obj != nil {
+					if fn, ok := obj.(*types.Func); ok {
+						return fn.FullName()
+					}
+				}
+				return fun.Sel.Name
+			case *ast.Ident:
+				if obj := info.ObjectOf(fun); obj != nil {
+					if fn, ok := obj.(*types.Func); ok {
+						return fn.FullName()
+					}
+				}
+				return fun.Name
+			}
+		}
+		switch fun := baseFun.(type) {
 		case *ast.Ident:
 			return fun.Name
 		case *ast.SelectorExpr:

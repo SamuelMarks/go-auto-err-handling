@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/runner"
@@ -89,7 +90,7 @@ func TestRun_KongNewError(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Run([]string{}, &out, "dev"); err != expected {
+	if err := Run([]string{}, &out, "dev"); !errors.Is(err, expected) && err.Error() != expected.Error() {
 		t.Fatalf("expected %v, got %v", expected, err)
 	}
 }
@@ -159,5 +160,127 @@ func TestRun_ErrcheckFlags(t *testing.T) {
 	}
 	if receivedOpts.IgnorePkg != "os,io" {
 		t.Errorf("expected IgnorePkg=os,io, got %q", receivedOpts.IgnorePkg)
+	}
+}
+
+func TestRun_SingleDashFlags(t *testing.T) {
+	origRunner := RunRunner
+	defer func() { RunRunner = origRunner }()
+
+	var receivedOpts runner.Options
+	RunRunner = func(opts runner.Options) error {
+		receivedOpts = opts
+		return nil
+	}
+
+	args := []string{
+		"-blank",
+		"-assert",
+		"-ignoretests",
+		"-ignoregenerated",
+		"-exclude=custom.txt",
+		"-excludeonly",
+		"-tags=t1,t2",
+		"-mod=vendor",
+		"-abspath",
+		"-verbose",
+		"-strict-errcheck",
+	}
+
+	var out bytes.Buffer
+	if err := Run(args, &out, "dev"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !receivedOpts.Blank {
+		t.Error("expected Blank to be true")
+	}
+	if !receivedOpts.Asserts {
+		t.Error("expected Asserts to be true from -assert")
+	}
+	if !receivedOpts.IgnoreTests {
+		t.Error("expected IgnoreTests to be true")
+	}
+	if !receivedOpts.IgnoreGenerated {
+		t.Error("expected IgnoreGenerated to be true")
+	}
+	if receivedOpts.Exclude != "custom.txt" {
+		t.Errorf("expected Exclude=custom.txt, got %q", receivedOpts.Exclude)
+	}
+	if !receivedOpts.ExcludeOnly {
+		t.Error("expected ExcludeOnly to be true")
+	}
+	if len(receivedOpts.Tags) != 2 || receivedOpts.Tags[0] != "t1" || receivedOpts.Tags[1] != "t2" {
+		t.Errorf("expected Tags=[t1 t2], got %v", receivedOpts.Tags)
+	}
+	if receivedOpts.Mod != "vendor" {
+		t.Errorf("expected Mod=vendor, got %q", receivedOpts.Mod)
+	}
+	if !receivedOpts.AbsPath {
+		t.Error("expected AbsPath to be true")
+	}
+	if !receivedOpts.Verbose {
+		t.Error("expected Verbose to be true")
+	}
+	if !receivedOpts.StrictErrcheck {
+		t.Error("expected StrictErrcheck to be true")
+	}
+	if receivedOpts.Recursive {
+		t.Error("expected Recursive to be false when StrictErrcheck is true")
+	}
+}
+
+// TestRun_StrictErrcheckImpliesCheck verifies that --strict-errcheck defaults to Check mode.
+func TestRun_StrictErrcheckImpliesCheck(t *testing.T) {
+	origRunner := RunRunner
+	defer func() { RunRunner = origRunner }()
+
+	var receivedOpts runner.Options
+	RunRunner = func(opts runner.Options) error {
+		receivedOpts = opts
+		return nil
+	}
+
+	var stdout bytes.Buffer
+	err := Run([]string{"--strict-errcheck"}, &stdout, "1.0.0")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if !receivedOpts.Check {
+		t.Error("expected Check to be true when --strict-errcheck is provided alone")
+	}
+}
+
+// TestRun_FromErrcheck verifies that --from-errcheck parses stdin and file paths.
+func TestRun_FromErrcheck(t *testing.T) {
+	origRunner := RunRunner
+	origStdin := stdinReader
+	defer func() {
+		RunRunner = origRunner
+		stdinReader = origStdin
+	}()
+
+	var receivedOpts runner.Options
+	RunRunner = func(opts runner.Options) error {
+		receivedOpts = opts
+		return nil
+	}
+
+	stdinReader = strings.NewReader("sample.go:10:5:\tfail()\n")
+	var stdout bytes.Buffer
+	err := Run([]string{"--from-errcheck=-"}, &stdout, "1.0.0")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if receivedOpts.ErrcheckReader == nil {
+		t.Error("expected ErrcheckReader to be set from stdin")
+	}
+
+	err = Run([]string{"--from-errcheck=report.txt"}, &stdout, "1.0.0")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if receivedOpts.FromErrcheck != "report.txt" {
+		t.Errorf("expected FromErrcheck=report.txt, got %q", receivedOpts.FromErrcheck)
 	}
 }

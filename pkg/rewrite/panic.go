@@ -222,6 +222,11 @@ func (i *Injector) ensureTerminalReturn(fn *dst.FuncDecl, astFn *ast.FuncDecl) e
 	return nil
 }
 
+// isTerminating determines whether a statement unconditionally terminates execution (return, panic, etc.).
+//
+// stmt: The DST statement to evaluate.
+//
+// Returns true if the statement is terminating.
 func (i *Injector) isTerminating(stmt dst.Stmt) bool {
 	switch s := stmt.(type) {
 	case *dst.ReturnStmt:
@@ -319,6 +324,11 @@ func replaceDstStmt(block *dst.BlockStmt, target, replacement dst.Stmt) bool {
 	return found
 }
 
+// isPanicCall tests whether an AST call expression invokes the builtin panic function.
+//
+// call: The call expression to check.
+//
+// Returns true if the call targets builtin panic.
 func (i *Injector) isPanicCall(call *ast.CallExpr) bool {
 	if ident, ok := call.Fun.(*ast.Ident); ok {
 		if i.Pkg.TypesInfo != nil {
@@ -334,6 +344,11 @@ func (i *Injector) isPanicCall(call *ast.CallExpr) bool {
 	return false
 }
 
+// isErrorArg tests whether the AST expression represents an error type argument.
+//
+// arg: The AST expression.
+//
+// Returns true if arg evaluates to an error.
 func (i *Injector) isErrorArg(arg ast.Expr) bool {
 	if i.Pkg != nil && i.Pkg.TypesInfo != nil {
 		if tv, ok := i.Pkg.TypesInfo.Types[arg]; ok {
@@ -343,6 +358,11 @@ func (i *Injector) isErrorArg(arg ast.Expr) bool {
 	return false
 }
 
+// hasTrailingErrorReturnDST checks if the DST function declaration ends with an error return value.
+//
+// fn: The DST function declaration.
+//
+// Returns true if trailing return type is error.
 func (i *Injector) hasTrailingErrorReturnDST(fn *dst.FuncDecl) bool {
 	if fn.Type.Results == nil || len(fn.Type.Results.List) == 0 {
 		return false
@@ -354,6 +374,14 @@ func (i *Injector) hasTrailingErrorReturnDST(fn *dst.FuncDecl) bool {
 	return false
 }
 
+// generateReturnFromPanicDST converts a panic call into a return statement returning zero values and the panic error.
+//
+// fn: The function declaration.
+// panicCall: The DST panic call.
+// astPanicCall: The corresponding AST panic call.
+// dstFile: The destination DST file.
+//
+// Returns the constructed return statement, or an error if unsupported.
 func (i *Injector) generateReturnFromPanicDST(fn *dst.FuncDecl, panicCall *dst.CallExpr, astPanicCall *ast.CallExpr, dstFile *dst.File) (*dst.ReturnStmt, error) {
 	if len(panicCall.Args) == 0 {
 		return nil, fmt.Errorf("panic with no arguments not supported")
@@ -384,6 +412,11 @@ func (i *Injector) generateReturnFromPanicDST(fn *dst.FuncDecl, panicCall *dst.C
 	return &dst.ReturnStmt{Results: results}, nil
 }
 
+// generateZerosFromDST produces zero values for each return slot of the DST function type.
+//
+// ft: The DST function type.
+//
+// Returns a slice of DST zero value expressions.
 func (i *Injector) generateZerosFromDST(ft *dst.FuncType) []dst.Expr {
 	var results []dst.Expr
 	if ft.Results == nil {
@@ -403,6 +436,11 @@ func (i *Injector) generateZerosFromDST(ft *dst.FuncType) []dst.Expr {
 	return results
 }
 
+// guessZeroDST synthesizes a zero-value DST literal for standard Go types.
+//
+// t: The type expression.
+//
+// Returns the zero-value DST expression.
 func guessZeroDST(t dst.Expr) dst.Expr {
 	switch x := t.(type) {
 	case *dst.Ident:
@@ -422,6 +460,11 @@ func guessZeroDST(t dst.Expr) dst.Expr {
 	return dst.NewIdent("nil")
 }
 
+// guessZeroDSTFromExpr synthesizes a zero-value DST literal from an AST type expression.
+//
+// expr: The AST type expression.
+//
+// Returns the corresponding DST zero value.
 func guessZeroDSTFromExpr(expr ast.Expr) dst.Expr {
 	// Simple mapping from AST expr to DST zero
 	switch x := expr.(type) {
@@ -440,6 +483,13 @@ func guessZeroDSTFromExpr(expr ast.Expr) dst.Expr {
 	return dst.NewIdent("nil")
 }
 
+// convertPanicArgToErrorDST converts an expression passed to panic into a valid error expression in DST.
+//
+// dstArg: The DST panic argument expression.
+// astArg: The original AST panic argument expression.
+// dstFile: The destination DST file.
+//
+// Returns the converted DST error expression.
 func (i *Injector) convertPanicArgToErrorDST(dstArg dst.Expr, astArg ast.Expr, dstFile *dst.File) dst.Expr {
 	isError := false
 	isString := false

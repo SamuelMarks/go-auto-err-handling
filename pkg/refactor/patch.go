@@ -138,6 +138,11 @@ func ExtendSignatureWithError(oldSig *types.Signature, pkg *types.Package) *type
 	return types.NewSignature(oldSig.Recv(), params, newResults, oldSig.Variadic())
 }
 
+// updateUses updates all references in TypesInfo pointing to oldObj to point to newObj.
+//
+// info: The type information to update.
+// oldObj: The previous object being replaced.
+// newObj: The replacement object.
 func updateUses(info *types.Info, oldObj, newObj types.Object) {
 	for id, usedObj := range info.Uses {
 		if usedObj == oldObj {
@@ -146,6 +151,12 @@ func updateUses(info *types.Info, oldObj, newObj types.Object) {
 	}
 }
 
+// lookupObject resolves an ast.Ident to its corresponding types.Object, with position fallback.
+//
+// info: The type information to search.
+// ident: The AST identifier to resolve.
+//
+// Returns the resolved types.Object, or nil if not found.
 func lookupObject(info *types.Info, ident *ast.Ident) types.Object {
 	if info == nil || ident == nil {
 		return nil

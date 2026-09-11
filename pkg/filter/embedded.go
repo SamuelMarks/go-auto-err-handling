@@ -68,6 +68,12 @@ func walkThroughEmbeddedInterfaces(sel *types.Selection) ([]types.Type, bool) {
 	return result, true
 }
 
+// getTypeAtFieldIndex retrieves the field type at a given index from a struct type, dereferencing and unaliasing if necessary.
+//
+// startingAt: The base struct or pointer-to-struct type.
+// fieldIndex: The index of the field to retrieve.
+//
+// Returns the field's types.Type.
 func getTypeAtFieldIndex(startingAt types.Type, fieldIndex int) types.Type {
 	t := maybeDereference(maybeUnalias(startingAt))
 	t = maybeUnname(maybeUnalias(t))
@@ -79,6 +85,12 @@ func getTypeAtFieldIndex(startingAt types.Type, fieldIndex int) types.Type {
 	return s.Field(fieldIndex).Type()
 }
 
+// getEmbeddedInterfaceDefiningMethod searches an interface's direct embeddings for one that defines the target method.
+//
+// interfaceT: The outer interface type to inspect.
+// fn: The target method function to search for.
+//
+// Returns the named embedded interface and true if found, or nil and false otherwise.
 func getEmbeddedInterfaceDefiningMethod(interfaceT *types.Interface, fn *types.Func) (*types.Named, bool) {
 	for i := 0; i < interfaceT.NumEmbeddeds(); i++ {
 		embedded := interfaceT.Embedded(i)
@@ -89,6 +101,12 @@ func getEmbeddedInterfaceDefiningMethod(interfaceT *types.Interface, fn *types.F
 	return nil, false
 }
 
+// explicitlyDefinesMethod checks whether an interface explicitly defines the method rather than inheriting it.
+//
+// interfaceT: The interface to inspect.
+// fn: The target method.
+//
+// Returns true if the method is explicitly defined in interfaceT.
 func explicitlyDefinesMethod(interfaceT *types.Interface, fn *types.Func) bool {
 	for i := 0; i < interfaceT.NumExplicitMethods(); i++ {
 		if interfaceT.ExplicitMethod(i) == fn {
@@ -98,6 +116,12 @@ func explicitlyDefinesMethod(interfaceT *types.Interface, fn *types.Func) bool {
 	return false
 }
 
+// definesMethod checks whether an interface defines the given method in its complete method set.
+//
+// interfaceT: The interface to inspect.
+// fn: The target method.
+//
+// Returns true if the method is part of the interface's method set.
 func definesMethod(interfaceT *types.Interface, fn *types.Func) bool {
 	for i := 0; i < interfaceT.NumMethods(); i++ {
 		if interfaceT.Method(i) == fn {
@@ -107,6 +131,11 @@ func definesMethod(interfaceT *types.Interface, fn *types.Func) bool {
 	return false
 }
 
+// maybeDereference unwraps pointer types to their element type.
+//
+// t: The type to unwrap.
+//
+// Returns the element type if t is a pointer, otherwise t unchanged.
 func maybeDereference(t types.Type) types.Type {
 	p, ok := t.(*types.Pointer)
 	if ok {
@@ -115,6 +144,11 @@ func maybeDereference(t types.Type) types.Type {
 	return t
 }
 
+// maybeUnname unwraps named types to their underlying type.
+//
+// t: The type to unwrap.
+//
+// Returns the underlying type if t is named, otherwise t unchanged.
 func maybeUnname(t types.Type) types.Type {
 	n, ok := t.(*types.Named)
 	if ok {
@@ -123,6 +157,11 @@ func maybeUnname(t types.Type) types.Type {
 	return t
 }
 
+// maybeUnalias resolves any type alias to its target type.
+//
+// t: The type to unalias.
+//
+// Returns the unaliased types.Type.
 func maybeUnalias(t types.Type) types.Type {
 	return types.Unalias(t)
 }

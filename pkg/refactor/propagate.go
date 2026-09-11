@@ -141,6 +141,16 @@ func PropagateCallers(pkgs []*packages.Package, provider DstProvider, initialTar
 	return totalUpdates, nil
 }
 
+// processVarPropagationDST propagates updated return signatures to variable assignments.
+//
+// pkg: The package containing the AST file.
+// provider: The DST file provider.
+// astFile: The AST file being processed.
+// dstFile: The corresponding DST file.
+// id: The identifier at the assignment site.
+// target: The target object being updated.
+//
+// Returns the count of changes, any newly defined object, and any error.
 func processVarPropagationDST(pkg *packages.Package, provider DstProvider, astFile *ast.File, dstFile *dst.File, id *ast.Ident, target types.Object) (int, types.Object, error) {
 	path, _ := astutil.PathEnclosingInterval(astFile, id.Pos(), id.Pos())
 	var definedVar types.Object
@@ -209,12 +219,13 @@ func processVarPropagationDST(pkg *packages.Package, provider DstProvider, astFi
 		// If used in AssignStmt (=) where declared elsewhere, explicitTypeNode is nil here.
 		if explicitTypeNode != nil && defFile == astFile {
 			// Local modification
-			dstTypeNode, _, _ := mapAstToDst(astFile, dstFile, explicitTypeNode)
-			if dstFuncType, ok := dstTypeNode.(*dst.FuncType); ok {
-				if !hasTrailingErrorReturnDST(dstFuncType) {
-					changed, _ := AddErrorToFuncTypeDST(dstFuncType)
-					if changed {
-						provider.MarkModified(defFile)
+			dstTypeNode, _, err := mapAstToDst(astFile, dstFile, explicitTypeNode)
+			if err == nil {
+				if dstFuncType, ok := dstTypeNode.(*dst.FuncType); ok {
+					if !hasTrailingErrorReturnDST(dstFuncType) {
+						if AddErrorToFuncTypeDST(dstFuncType) {
+							provider.MarkModified(defFile)
+						}
 					}
 				}
 			}
@@ -228,12 +239,13 @@ func processVarPropagationDST(pkg *packages.Package, provider DstProvider, astFi
 				for _, n := range declPath {
 					if vs, ok := n.(*ast.ValueSpec); ok && vs.Type != nil {
 						// Map to proper DST
-						dstTypeNode, _, _ := mapAstToDst(defFile, defDstFile, vs.Type)
-						if dstFuncType, ok := dstTypeNode.(*dst.FuncType); ok {
-							if !hasTrailingErrorReturnDST(dstFuncType) {
-								changed, _ := AddErrorToFuncTypeDST(dstFuncType)
-								if changed {
-									provider.MarkModified(defFile)
+						dstTypeNode, _, err := mapAstToDst(defFile, defDstFile, vs.Type)
+						if err == nil {
+							if dstFuncType, ok := dstTypeNode.(*dst.FuncType); ok {
+								if !hasTrailingErrorReturnDST(dstFuncType) {
+									if AddErrorToFuncTypeDST(dstFuncType) {
+										provider.MarkModified(defFile)
+									}
 								}
 							}
 						}
@@ -274,6 +286,12 @@ func processVarPropagationDST(pkg *packages.Package, provider DstProvider, astFi
 	return 0, nil, nil
 }
 
+// containsNode checks recursively whether an AST subtree contains the target node.
+//
+// root: The root AST node of the subtree.
+// target: The node to search for.
+//
+// Returns true if target is within root.
 func containsNode(root, target ast.Node) bool {
 	found := false
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -286,6 +304,11 @@ func containsNode(root, target ast.Node) bool {
 	return found
 }
 
+// hasTrailingErrorReturnDST checks whether a DST function type has an error as its last return value.
+//
+// fn: The DST function type to inspect.
+//
+// Returns true if the trailing result is error.
 func hasTrailingErrorReturnDST(fn *dst.FuncType) bool {
 	if fn.Results == nil || len(fn.Results.List) == 0 {
 		return false
@@ -297,6 +320,16 @@ func hasTrailingErrorReturnDST(fn *dst.FuncType) bool {
 	return false
 }
 
+// processCallSiteDST rewrites a specific call site in DST to handle newly propagated error returns.
+//
+// pkg: The package containing the AST file.
+// astFile: The AST file containing the call.
+// dstFile: The corresponding DST file.
+// id: The identifier representing the call target.
+// target: The target function object being called.
+// strategy: The main handler error strategy.
+//
+// Returns the number of applied changes, any next target function needing signature updates, and any error.
 func processCallSiteDST(pkg *packages.Package, astFile *ast.File, dstFile *dst.File, id *ast.Ident, target types.Object, strategy string) (int, *types.Func, error) {
 	if astFile == nil || dstFile == nil || id == nil {
 		return 0, nil, fmt.Errorf("nil args")
@@ -336,10 +369,12 @@ func processCallSiteDST(pkg *packages.Package, astFile *ast.File, dstFile *dst.F
 	}
 
 	// Also map the call, needed for precise replacement in complex statements (e.g. if/switch)
-	dstCallNode, _, _ := mapAstToDst(astFile, dstFile, call)
+	dstCallNode, _, mapErr := mapAstToDst(astFile, dstFile, call)
 	var dstCall *dst.CallExpr
-	if c, ok := dstCallNode.(*dst.CallExpr); ok {
-		dstCall = c
+	if mapErr == nil {
+		if c, ok := dstCallNode.(*dst.CallExpr); ok {
+			dstCall = c
+		}
 	}
 
 	sig, funcObj, decl := findEnclosingFuncDetails(path, pkg.TypesInfo)
@@ -366,9 +401,11 @@ func processCallSiteDST(pkg *packages.Package, astFile *ast.File, dstFile *dst.F
 
 	// if this function isn't terminal and returns void, update its signature
 	if decl != nil {
-		res, _, _ := mapAstToDst(astFile, dstFile, decl)
-		if f, ok := res.(*dst.FuncDecl); ok {
-			dstDecl = f
+		res, _, declMapErr := mapAstToDst(astFile, dstFile, decl)
+		if declMapErr == nil {
+			if f, ok := res.(*dst.FuncDecl); ok {
+				dstDecl = f
+			}
 		}
 	}
 
@@ -434,9 +471,15 @@ func HandleEntryPoint(pkg *packages.Package, dstFile *dst.File, call *ast.CallEx
 		return fmt.Errorf("could not locate AST file")
 	}
 
-	dstStmt, dstParent, _ := mapAstToDst(astFile, dstFile, stmt)
+	dstStmt, dstParent, err := mapAstToDst(astFile, dstFile, stmt)
+	if err != nil {
+		return fmt.Errorf("failed to map statement to DST: %w", err)
+	}
 
-	dstCallNode, _, _ := mapAstToDst(astFile, dstFile, call)
+	dstCallNode, _, err := mapAstToDst(astFile, dstFile, call)
+	if err != nil {
+		return fmt.Errorf("failed to map call to DST: %w", err)
+	}
 	var dstCall *dst.CallExpr
 	if c, ok := dstCallNode.(*dst.CallExpr); ok {
 		dstCall = c
@@ -470,9 +513,15 @@ func HandleTestError(pkg *packages.Package, dstFile *dst.File, call *ast.CallExp
 		return fmt.Errorf("could not locate AST file")
 	}
 
-	dstStmt, dstParent, _ := mapAstToDst(astFile, dstFile, stmt)
+	dstStmt, dstParent, err := mapAstToDst(astFile, dstFile, stmt)
+	if err != nil {
+		return fmt.Errorf("failed to map statement to DST: %w", err)
+	}
 
-	dstCallNode, _, _ := mapAstToDst(astFile, dstFile, call)
+	dstCallNode, _, err := mapAstToDst(astFile, dstFile, call)
+	if err != nil {
+		return fmt.Errorf("failed to map call to DST: %w", err)
+	}
 	var dstCall *dst.CallExpr
 	if c, ok := dstCallNode.(*dst.CallExpr); ok {
 		dstCall = c
@@ -492,6 +541,7 @@ func HandleTestError(pkg *packages.Package, dstFile *dst.File, call *ast.CallExp
 	return refactorCallSiteDST(ctx)
 }
 
+// rewriteContext bundles AST/DST context for call site error handling rewriting.
 type rewriteContext struct {
 	dstFile        *dst.File
 	stmt           dst.Node
@@ -507,8 +557,14 @@ type rewriteContext struct {
 	pos            token.Pos
 }
 
+// enclosing returns the enclosing signature from the rewrite context.
 func (r *rewriteContext) enclosing() *types.Signature { return r.enclosingSig }
 
+// refactorCallSiteDST transforms an AST/DST call site statement to check errors according to the statement type.
+//
+// ctx: The statement rewrite context.
+//
+// Returns any error during refactoring.
 func refactorCallSiteDST(ctx rewriteContext) error {
 	stmt := ctx.stmt.(dst.Stmt)
 
@@ -575,6 +631,12 @@ func refactorCallSiteDST(ctx rewriteContext) error {
 	return nil
 }
 
+// refactorGoStmt rewrites a goroutine call to safely capture and handle errors inside an anonymous closure.
+//
+// ctx: The statement rewrite context.
+// gs: The original Go statement.
+//
+// Returns any error encountered during rewriting.
 func refactorGoStmt(ctx rewriteContext, gs *dst.GoStmt) error {
 	// Wrap in closure: go func() { if err := call(); err != nil ... }()
 	call := dst.Clone(gs.Call).(*dst.CallExpr)
@@ -612,6 +674,12 @@ func refactorGoStmt(ctx rewriteContext, gs *dst.GoStmt) error {
 	return nil
 }
 
+// refactorDeferStmt rewrites a defer statement to join errors or log fallback.
+//
+// ctx: The statement rewrite context.
+// ds: The original defer statement.
+//
+// Returns any error encountered during rewriting.
 func refactorDeferStmt(ctx rewriteContext, ds *dst.DeferStmt) error {
 	call := dst.Clone(ds.Call).(*dst.CallExpr)
 	parentCanReturnErr := canReturnError(ctx.enclosing())
@@ -662,6 +730,13 @@ func refactorDeferStmt(ctx rewriteContext, ds *dst.DeferStmt) error {
 	return nil
 }
 
+// refactorDeferLogFallback rewrites a defer call to log errors via log.Printf if enclosing function cannot return error.
+//
+// ctx: The statement rewrite context.
+// call: The deferred call expression.
+// ds: The defer statement.
+//
+// Returns any error encountered during rewriting.
 func refactorDeferLogFallback(ctx rewriteContext, call *dst.CallExpr, ds *dst.DeferStmt) error {
 	ensureImportDST(ctx.dstFile, "log")
 	// if err := call(); err != nil { log.Printf(...) }
@@ -701,6 +776,12 @@ func refactorDeferLogFallback(ctx rewriteContext, call *dst.CallExpr, ds *dst.De
 	return nil
 }
 
+// refactorReturnStmt rewrites a return statement that returns a newly error-returning function.
+//
+// ctx: The statement rewrite context.
+// ret: The original return statement.
+//
+// Returns any error encountered during rewriting.
 func refactorReturnStmt(ctx rewriteContext, ret *dst.ReturnStmt) error {
 	if !ctx.isTerminal && ctx.enclosingSig != nil && ctx.targetSig != nil {
 		if types.Identical(ctx.enclosingSig.Results(), ctx.targetSig.Results()) {
@@ -735,6 +816,12 @@ func refactorReturnStmt(ctx rewriteContext, ret *dst.ReturnStmt) error {
 	return nil
 }
 
+// refactorIfStmt lifts an error-returning call embedded in an if condition or init to preceding statements.
+//
+// ctx: The statement rewrite context.
+// s: The if statement.
+//
+// Returns any error encountered during rewriting.
 func refactorIfStmt(ctx rewriteContext, s *dst.IfStmt) error {
 	var target dst.Node
 	if s.Init != nil && containsDstNode(s.Init, ctx.call) {
@@ -765,6 +852,12 @@ func refactorIfStmt(ctx rewriteContext, s *dst.IfStmt) error {
 	return nil
 }
 
+// refactorSwitchStmt lifts an error-returning call embedded in a switch statement tag or init.
+//
+// ctx: The statement rewrite context.
+// s: The switch statement.
+//
+// Returns any error encountered during rewriting.
 func refactorSwitchStmt(ctx rewriteContext, s *dst.SwitchStmt) error {
 	var target dst.Node
 	if s.Init != nil && containsDstNode(s.Init, ctx.call) {
@@ -790,6 +883,12 @@ func refactorSwitchStmt(ctx rewriteContext, s *dst.SwitchStmt) error {
 	return nil
 }
 
+// refactorTypeSwitchStmt lifts an error-returning call embedded in a type switch statement assign or init.
+//
+// ctx: The statement rewrite context.
+// s: The type switch statement.
+//
+// Returns any error encountered during rewriting.
 func refactorTypeSwitchStmt(ctx rewriteContext, s *dst.TypeSwitchStmt) error {
 	var target dst.Node
 	if s.Init != nil && containsDstNode(s.Init, ctx.call) {
@@ -823,6 +922,13 @@ func refactorTypeSwitchStmt(ctx rewriteContext, s *dst.TypeSwitchStmt) error {
 	return nil
 }
 
+// liftCallAndCheck creates assignment and error-checking statements for a call lifted out of an expression.
+//
+// ctx: The statement rewrite context.
+// call: The call expression being lifted.
+// useExistingVars: Whether to reuse existing variable names.
+//
+// Returns a slice of statements representing the assignment and error check.
 func liftCallAndCheck(ctx rewriteContext, call dst.Expr, useExistingVars bool) []dst.Stmt {
 	callClone := dst.Clone(call).(dst.Expr)
 	astgen.ClearDecorations(callClone)
@@ -884,6 +990,11 @@ func liftCallAndCheck(ctx rewriteContext, call dst.Expr, useExistingVars bool) [
 	return []dst.Stmt{assign, check}
 }
 
+// replaceInParent replaces an old child statement with a new statement inside a block or case clause.
+//
+// parent: The enclosing block or case clause node.
+// oldNode: The statement being replaced.
+// newNode: The replacement statement.
 func replaceInParent(parent, oldNode, newNode dst.Node) {
 	if b, ok := parent.(*dst.BlockStmt); ok {
 		for i, stmt := range b.List {
@@ -903,6 +1014,11 @@ func replaceInParent(parent, oldNode, newNode dst.Node) {
 	}
 }
 
+// insertAfterInParent inserts a statement immediately after a target statement inside a parent block.
+//
+// parent: The enclosing block statement.
+// target: The existing statement to insert after.
+// toInsert: The new statement to insert.
 func insertAfterInParent(parent, target, toInsert dst.Node) {
 	if b, ok := parent.(*dst.BlockStmt); ok {
 		newList := make([]dst.Stmt, 0, len(b.List)+1)
@@ -916,6 +1032,11 @@ func insertAfterInParent(parent, target, toInsert dst.Node) {
 	}
 }
 
+// generateBasicCheck creates an if err != nil check statement.
+//
+// ctx: The statement rewrite context.
+//
+// Returns the initialized if statement.
 func generateBasicCheck(ctx rewriteContext) *dst.IfStmt {
 	cond := &dst.BinaryExpr{
 		X:  dst.NewIdent("err"),
@@ -945,6 +1066,12 @@ func generateBasicCheck(ctx rewriteContext) *dst.IfStmt {
 	return &dst.IfStmt{Cond: cond, Body: body}
 }
 
+// generateCheckBlock creates an if err := call(); err != nil check block statement.
+//
+// callExpr: The call expression to execute and check.
+// ctx: The statement rewrite context.
+//
+// Returns the initialized if statement with assignment init.
 func generateCheckBlock(callExpr dst.Expr, ctx rewriteContext) *dst.IfStmt {
 	assign := &dst.AssignStmt{
 		Lhs: []dst.Expr{dst.NewIdent("err")},
@@ -956,6 +1083,13 @@ func generateCheckBlock(callExpr dst.Expr, ctx rewriteContext) *dst.IfStmt {
 	return ifStmt
 }
 
+// generateDstTerminalBody constructs the error handling body for terminal contexts (panic, os.Exit, log.Fatal, or t.Fatal).
+//
+// strategy: The main handler strategy.
+// testParam: The testing.T parameter name if in test context.
+// dstFile: The destination DST file.
+//
+// Returns the block statement containing the terminal error handler.
 func generateDstTerminalBody(strategy MainHandlerStrategy, testParam string, dstFile *dst.File) *dst.BlockStmt {
 	var stmts []dst.Stmt
 	arg := dst.NewIdent("err")
@@ -989,6 +1123,13 @@ func generateDstTerminalBody(strategy MainHandlerStrategy, testParam string, dst
 	return &dst.BlockStmt{List: stmts}
 }
 
+// generateDstReturnBody constructs a return statement returning zero values for preceding results and err.
+//
+// sig: The enclosing function signature.
+// zeroCtx: The zero generation context.
+// dstFile: The destination DST file.
+//
+// Returns the block statement containing the return statement.
 func generateDstReturnBody(sig *types.Signature, zeroCtx astgen.ZeroCtx, dstFile *dst.File) *dst.BlockStmt {
 	var results []dst.Expr
 	if sig != nil {
@@ -1007,6 +1148,13 @@ func generateDstReturnBody(sig *types.Signature, zeroCtx astgen.ZeroCtx, dstFile
 	return &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: results}}}
 }
 
+// mapAstToDst locates the corresponding DST node and its parent for a given AST node.
+//
+// astFile: The parsed AST file.
+// dstFile: The corresponding decorated DST file.
+// targetNode: The target AST node to resolve.
+//
+// Returns the matching DST node, its parent DST node, and any error.
 func mapAstToDst(astFile *ast.File, dstFile *dst.File, targetNode ast.Node) (dst.Node, dst.Node, error) {
 	start := targetNode.Pos()
 	end := targetNode.End()
@@ -1047,11 +1195,20 @@ func mapAstToDst(astFile *ast.File, dstFile *dst.File, targetNode ast.Node) (dst
 	return currentDst, parentDst, nil
 }
 
+// tStep captures a single AST/DST traversal transition step across struct fields or slice indices.
 type tStep struct {
+	// FieldName is the struct field name.
 	FieldName string
-	Index     int
+	// Index is the slice index (-1 for scalar fields).
+	Index int
 }
 
+// determineTraversalStep identifies the struct field or slice index connecting a parent AST node to its child.
+//
+// parent: The parent AST node.
+// child: The child AST node within parent.
+//
+// Returns the traversal step, or an error if child is not found in parent.
 func determineTraversalStep(parent, child ast.Node) (tStep, error) {
 	val := reflect.ValueOf(parent)
 	if val.Kind() == reflect.Ptr {
@@ -1083,6 +1240,12 @@ func determineTraversalStep(parent, child ast.Node) (tStep, error) {
 	return tStep{}, fmt.Errorf("child not found in parent")
 }
 
+// applyTraversalStep navigates a DST node along the specified field and index step.
+//
+// node: The starting DST node.
+// step: The transition step to follow.
+//
+// Returns the resulting DST child node, or an error if the step cannot be followed.
 func applyTraversalStep(node dst.Node, step tStep) (dst.Node, error) {
 	val := reflect.ValueOf(node)
 	if val.Kind() == reflect.Ptr {
@@ -1114,6 +1277,12 @@ func applyTraversalStep(node dst.Node, step tStep) (dst.Node, error) {
 // Utilities
 // ------------------------------------------------------------------------------------------------
 
+// findFile locates the AST file in a package containing the given token position.
+//
+// pkg: The package to search.
+// pos: The target position.
+//
+// Returns the enclosing AST file, or nil if not found.
 func findFile(pkg *packages.Package, pos token.Pos) *ast.File {
 	for _, f := range pkg.Syntax {
 		if f.Pos() <= pos && pos < f.End() {
@@ -1123,6 +1292,12 @@ func findFile(pkg *packages.Package, pos token.Pos) *ast.File {
 	return nil
 }
 
+// isIdentFunctionInCall checks whether the given identifier is the callee of the call expression.
+//
+// call: The call expression.
+// id: The identifier to check.
+//
+// Returns true if id is the called function.
 func isIdentFunctionInCall(call *ast.CallExpr, id *ast.Ident) bool {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
@@ -1133,6 +1308,12 @@ func isIdentFunctionInCall(call *ast.CallExpr, id *ast.Ident) bool {
 	return false
 }
 
+// findEnclosingFuncDetails extracts signature, object, and declaration information for an enclosing function.
+//
+// path: The AST node path enclosing the site.
+// info: The package type information.
+//
+// Returns the signature, function object, and function declaration (if named).
 func findEnclosingFuncDetails(path []ast.Node, info *types.Info) (*types.Signature, *types.Func, *ast.FuncDecl) {
 	for _, node := range path {
 		if fn, ok := node.(*ast.FuncDecl); ok {
@@ -1158,6 +1339,10 @@ func findEnclosingFuncDetails(path []ast.Node, info *types.Info) (*types.Signatu
 }
 
 // IsEntryPoint checks if the function is main() or init().
+//
+// fn: The function object.
+//
+// Returns true if fn is an entry point.
 func IsEntryPoint(fn *types.Func) bool {
 	if fn.Name() == "init" {
 		return true
@@ -1168,6 +1353,11 @@ func IsEntryPoint(fn *types.Func) bool {
 	return false
 }
 
+// canReturnError checks whether the signature has an error as its last return value.
+//
+// sig: The function signature.
+//
+// Returns true if the trailing result is error.
 func canReturnError(sig *types.Signature) bool {
 	if sig == nil || sig.Results().Len() == 0 {
 		return false
@@ -1176,6 +1366,11 @@ func canReturnError(sig *types.Signature) bool {
 	return last.Type().String() == "error" || last.Type().String() == "builtin.error"
 }
 
+// getErrorReturnNameDST finds the name of the error return variable in named returns, defaulting to "err".
+//
+// ft: The DST function type.
+//
+// Returns the error variable name, or empty string if anonymous.
 func getErrorReturnNameDST(ft *dst.FuncType) string {
 	if ft.Results == nil {
 		return ""
@@ -1193,6 +1388,11 @@ func getErrorReturnNameDST(ft *dst.FuncType) string {
 	return ""
 }
 
+// isErrorDstExprWrapper tests whether a DST expression represents an error type.
+//
+// expr: The DST expression.
+//
+// Returns true if expr represents an error.
 func isErrorDstExprWrapper(expr dst.Expr) bool {
 	if id, ok := expr.(*dst.Ident); ok {
 		return id.Name == "error"
@@ -1200,6 +1400,10 @@ func isErrorDstExprWrapper(expr dst.Expr) bool {
 	return false
 }
 
+// ensureImportDST ensures that the specified package path is imported in the DST file.
+//
+// file: The DST file.
+// path: The import path (e.g. "errors", "log").
 func ensureImportDST(file *dst.File, path string) {
 	pathStr := fmt.Sprintf(`"%s"`, path)
 	for _, imp := range file.Imports {
@@ -1213,6 +1417,12 @@ func ensureImportDST(file *dst.File, path string) {
 	file.Imports = append(file.Imports, spec)
 }
 
+// getScope resolves the innermost types.Scope containing an AST node.
+//
+// pkg: The package containing the node.
+// node: The AST node.
+//
+// Returns the resolved types.Scope.
 func getScope(pkg *packages.Package, node ast.Node) *types.Scope {
 	if pkg == nil || pkg.TypesInfo == nil {
 		return nil
@@ -1225,10 +1435,25 @@ func getScope(pkg *packages.Package, node ast.Node) *types.Scope {
 		if s := pkg.TypesInfo.Scopes[n]; s != nil {
 			return s
 		}
+		if fn, ok := n.(*ast.FuncDecl); ok && fn.Type != nil {
+			if s := pkg.TypesInfo.Scopes[fn.Type]; s != nil {
+				return s
+			}
+		}
+		if lit, ok := n.(*ast.FuncLit); ok && lit.Type != nil {
+			if s := pkg.TypesInfo.Scopes[lit.Type]; s != nil {
+				return s
+			}
+		}
 	}
 	return pkg.Types.Scope()
 }
 
+// getSignature retrieves the function signature from a Func or Var object.
+//
+// obj: The types.Object to inspect.
+//
+// Returns the types.Signature, or nil if not a callable signature.
 func getSignature(obj types.Object) *types.Signature {
 	if f, ok := obj.(*types.Func); ok {
 		if sig, ok := f.Type().(*types.Signature); ok {
@@ -1243,6 +1468,12 @@ func getSignature(obj types.Object) *types.Signature {
 	return nil
 }
 
+// signaturesEquivalent checks if two signatures have identical return types.
+//
+// a: The first signature.
+// b: The second signature.
+//
+// Returns true if return types match.
 func signaturesEquivalent(a, b *types.Signature) bool {
 	if a == nil || b == nil {
 		return false
@@ -1262,6 +1493,12 @@ func signaturesEquivalent(a, b *types.Signature) bool {
 	return true
 }
 
+// findIdentForObj locates the AST identifier corresponding to the given types.Object in a file.
+//
+// f: The AST file to search.
+// obj: The target types.Object.
+//
+// Returns the matching ast.Ident, or nil if not found.
 func findIdentForObj(f *ast.File, obj types.Object) *ast.Ident {
 	var match *ast.Ident
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -1279,6 +1516,12 @@ func findIdentForObj(f *ast.File, obj types.Object) *ast.Ident {
 	return match
 }
 
+// containsDstNode checks recursively whether a DST subtree contains the target node.
+//
+// root: The root DST node.
+// target: The node to find.
+//
+// Returns true if target is within root.
 func containsDstNode(root dst.Node, target dst.Node) bool {
 	if root == nil || target == nil {
 		return false

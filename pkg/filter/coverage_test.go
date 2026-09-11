@@ -348,7 +348,10 @@ func run() {
 	}
 
 	// 2. matchesPackageIgnore(fn) branch
-	re, _ := ParseIgnorePackages("main:.*", "")
+	re, err := ParseIgnorePackages("main:.*", "")
+	if err != nil {
+		t.Fatalf("ParseIgnorePackages failed: %v", err)
+	}
 	fltPkg := New(nil, nil)
 	fltPkg.SetIgnorePackages(re)
 	if !fltPkg.MatchesCall(info, callMyFunc) {

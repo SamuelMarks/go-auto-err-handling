@@ -44,6 +44,34 @@ func TestIsThirdParty(t *testing.T) {
 	if isThirdParty(point) {
 		t.Fatal("expected unknown object to be non-third-party")
 	}
+
+	// Ident referencing third-party func
+	extIdent := ast.NewIdent("ExtDo")
+	info.Uses[extIdent] = extFn
+	point.Call = &ast.CallExpr{Fun: extIdent}
+	if !isThirdParty(point) {
+		t.Fatal("expected third-party ident call to be detected")
+	}
+
+	// Ident referencing local func
+	localIdent := ast.NewIdent("LocalDo")
+	info.Uses[localIdent] = localFn
+	point.Call = &ast.CallExpr{Fun: localIdent}
+	if isThirdParty(point) {
+		t.Fatal("expected local ident call to be non-third-party")
+	}
+
+	// Nil Fun
+	point.Call = &ast.CallExpr{Fun: nil}
+	if isThirdParty(point) {
+		t.Fatal("expected nil Call.Fun to be non-third-party")
+	}
+
+	// Nil TypesInfo
+	pkgNoInfo := &packages.Package{Types: pkgTypes, TypesInfo: nil}
+	if isThirdParty(analysis.InjectionPoint{Pkg: pkgNoInfo, Call: &ast.CallExpr{Fun: extIdent}}) {
+		t.Fatal("expected nil TypesInfo to be non-third-party")
+	}
 }
 
 func TestHasErrorReturn(t *testing.T) {

@@ -16,8 +16,14 @@ func TestRenderTemplateDST(t *testing.T) {
 	// Setup zero exprs
 	intType := types.Typ[types.Int]
 	strType := types.Typ[types.String]
-	zeroInt, _ := astgen.ZeroExprDST(intType, astgen.ZeroCtx{})
-	zeroStr, _ := astgen.ZeroExprDST(strType, astgen.ZeroCtx{})
+	zeroInt, err := astgen.ZeroExprDST(intType, astgen.ZeroCtx{})
+	if err != nil {
+		t.Fatalf("ZeroExprDST failed: %v", err)
+	}
+	zeroStr, err := astgen.ZeroExprDST(strType, astgen.ZeroCtx{})
+	if err != nil {
+		t.Fatalf("ZeroExprDST failed: %v", err)
+	}
 
 	tests := []struct {
 		name         string

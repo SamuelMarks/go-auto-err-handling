@@ -210,6 +210,38 @@ func TestLiftTypeSwitchAssign_Branches(t *testing.T) {
 	if err != nil || len(stmts) != 1 {
 		t.Fatalf("expected 1 block stmt for wrapped type assert, got %v, err: %v", stmts, err)
 	}
+
+	// 5. Bad ErrorTemplate in liftTypeSwitchAssign
+	injBad := NewInjector(pkg, "invalid {{ template", "panic", false)
+	if _, err := injBad.liftTypeSwitchAssign(ts, entry, astFile, dstFile); err == nil {
+		t.Error("expected error for bad ErrorTemplate in liftTypeSwitchAssign")
+	}
+
+	// 6. Shadowed type -> generateZeroReturns error
+	srcShadow := `package main
+type Shadowed struct{}
+var s Shadowed
+func fail() error { return nil }
+func run() (Shadowed, error) {
+	var Shadowed int
+	_ = Shadowed
+	var i interface{}
+	switch i.(type) {
+	case int:
+		_ = fail()
+	}
+	return s, nil
+}
+`
+	injShadow, dstFileShadow, astFileShadow := setupInjectorTest(t, srcShadow)
+	ptShadow := findPointCtx(t, astFileShadow, "run", "fail")
+	entryWithShadow := targetEntry{
+		dstCall: &dst.CallExpr{Fun: dst.NewIdent("fail")},
+		point:   ptShadow,
+	}
+	if _, err := injShadow.liftTypeSwitchAssign(ts, entryWithShadow, astFileShadow, dstFileShadow); err == nil {
+		t.Error("expected generateZeroReturns error for shadowed type in liftTypeSwitchAssign")
+	}
 }
 
 func TestTypeAssertAndRecover_RewriteBranches(t *testing.T) {

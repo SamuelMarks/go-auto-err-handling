@@ -238,10 +238,17 @@ func task() error { return nil }
 func main() {
 	if err := task(); err != nil { panic(err) }
 }`)
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module valid\ngo 1.22\n"), 0644)
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module valid\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	pkgs, _ := loader.LoadPackages([]string{"."}, tmpDir, false)
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("LoadPackages error: %v", err)
+	}
 	points, err := Detect(pkgs, nil, false)
 	if err != nil {
 		t.Fatalf("Detect error: %v", err)
@@ -259,10 +266,17 @@ func fail() error { return nil }
 func main() {
 	fail()
 }`)
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module filefilter\ngo 1.22\n"), 0644)
-	_ = os.WriteFile(filepath.Join(tmpDir, "skip_me.go"), src, 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module filefilter\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "skip_me.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write skip_me.go: %v", err)
+	}
 
-	pkgs, _ := loader.LoadPackages([]string{"."}, tmpDir, false)
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("LoadPackages error: %v", err)
+	}
 
 	// Filter skipping "skip_me.go"
 	flt := filter.New([]string{"skip_me.go"}, nil)
@@ -288,10 +302,17 @@ func main() {
 	s := &S{}
 	s.Fail()
 }`)
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module methods\ngo 1.22\n"), 0644)
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module methods\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	pkgs, _ := loader.LoadPackages([]string{"."}, tmpDir, false)
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("LoadPackages error: %v", err)
+	}
 
 	// Filter matches *S.Fail.
 	flt := filter.New(nil, []string{"methods.Fail"})
@@ -306,7 +327,10 @@ func main() {
 		t.Errorf("Expected method call to be filtered, got %d points", len(points))
 
 		// Let's verify what symbol name we see if we remove filter
-		pointsUnfiltered, _ := Detect(pkgs, nil, false)
+		pointsUnfiltered, err := Detect(pkgs, nil, false)
+		if err != nil {
+			t.Fatalf("Detect error: %v", err)
+		}
 		if len(pointsUnfiltered) > 0 {
 			info := pointsUnfiltered[0].Pkg.TypesInfo
 			call := pointsUnfiltered[0].Call
@@ -331,10 +355,17 @@ func main() {
 	localFail()
 }
 `)
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module localvar\ngo 1.22\n"), 0644)
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module localvar\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	pkgs, _ := loader.LoadPackages([]string{"."}, tmpDir, false)
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("LoadPackages error: %v", err)
+	}
 
 	// Filter by local variable name "localFail".
 	// Since it's in package "main", the symbol resolution should be "main.localFail".
@@ -384,10 +415,17 @@ func main() {
 	fail()
 }
 `)
-	_ = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module directives\ngo 1.22\n"), 0644)
-	_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module directives\ngo 1.22\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
 
-	pkgs, _ := loader.LoadPackages([]string{"."}, tmpDir, false)
+	pkgs, err := loader.LoadPackages([]string{"."}, tmpDir, false)
+	if err != nil {
+		t.Fatalf("LoadPackages error: %v", err)
+	}
 
 	points, err := Detect(pkgs, nil, false)
 	if err != nil {

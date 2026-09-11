@@ -202,6 +202,33 @@ func TestLoadPackages_ErrorHandling(t *testing.T) {
 // TestShouldRetryRecursive_Logic verifies the helper predicate logic via placeholder.
 func TestShouldRetryRecursive_Logic(t *testing.T) {
 	tmpDir := t.TempDir()
-	// Explicitly ignore unused var to pass lint check until we mock packages.Package type internally.
-	_ = tmpDir
+	if tmpDir == "" {
+		t.Error("expected non-empty tmpDir")
+	}
+}
+
+// TestLoadPackages_FatalOnPackageErrors verifies that FatalOnPackageErrors returns an error immediately
+// when a package contains syntax or type errors.
+func TestLoadPackages_FatalOnPackageErrors(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/syntaxerr\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	src := []byte(`package main
+func main( { // Syntax error
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	_, err := LoadPackagesWithOptions(LoadOptions{
+		Patterns:             []string{"."},
+		Dir:                  tmpDir,
+		FatalOnPackageErrors: true,
+	})
+	if err == nil {
+		t.Fatal("expected error when FatalOnPackageErrors is true on broken syntax")
+	}
 }

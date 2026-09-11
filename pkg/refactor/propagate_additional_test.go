@@ -855,6 +855,50 @@ func main() {
 		t.Error("expected path scope lookup")
 	}
 
+	fnDecl := astFile.Decls[0].(*ast.FuncDecl)
+	scopeFunc := types.NewScope(nil, 1, 100, "func")
+	pkgFuncScope := &packages.Package{
+		Fset:      fset,
+		Syntax:    []*ast.File{astFile},
+		Types:     pkg.Types,
+		TypesInfo: &types.Info{Scopes: map[ast.Node]*types.Scope{fnDecl.Type: scopeFunc}},
+	}
+	if scope := getScope(pkgFuncScope, ident); scope != scopeFunc {
+		t.Error("expected func type scope lookup")
+	}
+
+	srcLit := `package main
+var _ = func() {
+	var y int
+	_ = y
+}
+`
+	astFileLit, err := parser.ParseFile(fset, "lit.go", srcLit, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lit *ast.FuncLit
+	var idLit *ast.Ident
+	ast.Inspect(astFileLit, func(n ast.Node) bool {
+		if fl, ok := n.(*ast.FuncLit); ok && lit == nil {
+			lit = fl
+		}
+		if id, ok := n.(*ast.Ident); ok && id.Name == "y" {
+			idLit = id
+		}
+		return true
+	})
+	scopeLit := types.NewScope(nil, 1, 100, "lit")
+	pkgLitScope := &packages.Package{
+		Fset:      fset,
+		Syntax:    []*ast.File{astFileLit},
+		Types:     pkg.Types,
+		TypesInfo: &types.Info{Scopes: map[ast.Node]*types.Scope{lit.Type: scopeLit}},
+	}
+	if scope := getScope(pkgLitScope, idLit); scope != scopeLit {
+		t.Error("expected func lit type scope lookup")
+	}
+
 	pkgNoScopes := &packages.Package{
 		Fset:      pkg.Fset,
 		Syntax:    pkg.Syntax,

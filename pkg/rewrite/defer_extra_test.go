@@ -25,8 +25,14 @@ func TestRewriteDefers_AST_MissingBody(t *testing.T) {
 	src := `package main
 func Target() error { return nil }`
 	fset := token.NewFileSet()
-	astFile, _ := parser.ParseFile(fset, "main.go", src, 0)
-	dstFile, _ := decorator.NewDecorator(fset).DecorateFile(astFile)
+	astFile, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstFile, err := decorator.NewDecorator(fset).DecorateFile(astFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Remove body
 	for _, d := range astFile.Decls {
@@ -46,8 +52,14 @@ func TestRewriteDefersInDST(t *testing.T) {
 	src := `package main
 func Target() error { defer func() {}(); return nil }`
 	fset := token.NewFileSet()
-	astFile, _ := parser.ParseFile(fset, "main.go", src, 0)
-	dstFile, _ := decorator.NewDecorator(fset).DecorateFile(astFile)
+	astFile, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstFile, err := decorator.NewDecorator(fset).DecorateFile(astFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var astDefer *ast.DeferStmt
 	ast.Inspect(astFile, func(n ast.Node) bool {
@@ -183,8 +195,14 @@ func TestRewriteDefers_FuncDecl_FindDstError(t *testing.T) {
 	src := `package main
 func Target() error { defer func() {}(); return nil }`
 	fset := token.NewFileSet()
-	astFile, _ := parser.ParseFile(fset, "main.go", src, 0)
-	dstFile, _ := decorator.NewDecorator(fset).DecorateFile(astFile)
+	astFile, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstFile, err := decorator.NewDecorator(fset).DecorateFile(astFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Add mock info for error checking so defer gets picked up
 	inj.Pkg = &packages.Package{
@@ -224,8 +242,14 @@ func Target() error {
 	return nil 
 }`
 	fset := token.NewFileSet()
-	astFile, _ := parser.ParseFile(fset, "main.go", src, 0)
-	dstFile, _ := decorator.NewDecorator(fset).DecorateFile(astFile)
+	astFile, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstFile, err := decorator.NewDecorator(fset).DecorateFile(astFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	inj.Pkg = &packages.Package{
 		TypesInfo: &types.Info{

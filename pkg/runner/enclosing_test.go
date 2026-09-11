@@ -195,7 +195,10 @@ func TestFindEnclosingFunc_MissingTypes(t *testing.T) {
 	// Setup parsing but NO type info
 	fset := token.NewFileSet()
 	src := "package main\nfunc Foo() { x := 1 }"
-	f, _ := parser.ParseFile(fset, "main.go", src, 0)
+	f, err := parser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Empty package with no type info maps
 	pkg := &packages.Package{

@@ -50,8 +50,8 @@ func TestAddErrorToSignatureDST_ConflictingErrName(t *testing.T) {
 }
 
 func TestAddErrorToFuncTypeDST_Nil(t *testing.T) {
-	if _, err := AddErrorToFuncTypeDST(nil); err == nil {
-		t.Error("expected error for nil func type")
+	if changed := AddErrorToFuncTypeDST(nil); changed {
+		t.Error("expected false for nil func type")
 	}
 }
 
