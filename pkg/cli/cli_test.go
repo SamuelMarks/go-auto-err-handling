@@ -230,8 +230,8 @@ func TestRun_SingleDashFlags(t *testing.T) {
 	}
 }
 
-// TestRun_StrictErrcheckImpliesCheck verifies that --strict-errcheck defaults to Check mode.
-func TestRun_StrictErrcheckImpliesCheck(t *testing.T) {
+// TestRun_StrictErrcheckModes verifies that --strict-errcheck decouples from Check mode.
+func TestRun_StrictErrcheckModes(t *testing.T) {
 	origRunner := RunRunner
 	defer func() { RunRunner = origRunner }()
 
@@ -242,12 +242,25 @@ func TestRun_StrictErrcheckImpliesCheck(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
+	// 1. --strict-errcheck alone defaults to Fix mode (Check == false)
 	err := Run([]string{"--strict-errcheck"}, &stdout, "1.0.0")
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
+	if receivedOpts.Check {
+		t.Error("expected Check to be false when --strict-errcheck is provided alone without --check")
+	}
+	if !receivedOpts.StrictErrcheck {
+		t.Error("expected StrictErrcheck to be true")
+	}
+
+	// 2. --strict-errcheck with --check enables Check mode
+	err = Run([]string{"--strict-errcheck", "--check"}, &stdout, "1.0.0")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
 	if !receivedOpts.Check {
-		t.Error("expected Check to be true when --strict-errcheck is provided alone")
+		t.Error("expected Check to be true when --strict-errcheck and --check are provided")
 	}
 }
 

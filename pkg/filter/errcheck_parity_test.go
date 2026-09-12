@@ -571,3 +571,133 @@ func TestFilter_MatchesASTFile(t *testing.T) {
 		t.Error("expected false for normal file comment")
 	}
 }
+
+// TestWalkThroughEmbeddedInterfaces_FullUpstreamTable ports the exact test table from upstream errcheck.
+func TestWalkThroughEmbeddedInterfaces_FullUpstreamTable(t *testing.T) {
+	const commonSrc = `package test
+
+type Inner struct {}
+func (Inner) Method()
+
+type Outer struct {Inner}
+type OuterP struct {*Inner}
+
+type InnerInterface interface {
+	Method()
+}
+
+type OuterInterface interface {InnerInterface}
+type MiddleInterfaceStruct struct {OuterInterface}
+type OuterInterfaceStruct struct {MiddleInterfaceStruct}
+type AliasInterface = InnerInterface
+
+var c = `
+
+	type testCase struct {
+		selector   string
+		expectedOk bool
+		expected   []string
+	}
+
+	cases := []testCase{
+		{"Inner{}.Method", false, nil},
+		{"(&Inner{}).Method", false, nil},
+		{"Outer{}.Method", false, nil},
+		{"InnerInterface.Method", true, []string{"test.InnerInterface"}},
+		{"AliasInterface.Method", true, []string{"test.AliasInterface"}},
+		{"OuterInterface.Method", true, []string{"test.OuterInterface", "test.InnerInterface"}},
+		{"OuterInterfaceStruct.Method", true, []string{"test.OuterInterface", "test.InnerInterface"}},
+	}
+
+	for _, c := range cases {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "test", commonSrc+c.selector, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conf := types.Config{}
+		info := types.Info{
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		_, err = conf.Check("test", fset, []*ast.File{f}, &info)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ast.Inspect(f, func(n ast.Node) bool {
+			s, ok := n.(*ast.SelectorExpr)
+			if ok {
+				ts, ok := WalkThroughEmbeddedInterfaces(&info, s)
+				if ok != c.expectedOk {
+					t.Errorf("%s: expected ok %v got %v", c.selector, c.expectedOk, ok)
+					return false
+				}
+				if !ok {
+					return false
+				}
+
+				if len(ts) != len(c.expected) {
+					t.Fatalf("%s: expected %d types, got %d", c.selector, len(c.expected), len(ts))
+				}
+
+				for i, e := range c.expected {
+					if e != ts[i].String() {
+						t.Errorf("%s [%d]: expected %s, got %s", c.selector, i, e, ts[i])
+					}
+				}
+			}
+
+			return true
+		})
+	}
+}
+
+// TestDefaultExclusions_All32Symbols verifies all 32 default excluded symbols are present.
+func TestDefaultExclusions_All32Symbols(t *testing.T) {
+	symbols := GetDefaultExcludedSymbols()
+	if len(symbols) != 32 {
+		t.Errorf("expected exactly 32 default symbols, got %d", len(symbols))
+	}
+
+	expectedSymbols := map[string]bool{
+		"(*bytes.Buffer).Write":            true,
+		"(*bytes.Buffer).WriteByte":        true,
+		"(*bytes.Buffer).WriteRune":        true,
+		"(*bytes.Buffer).WriteString":      true,
+		"crypto/rand.Read":                 true,
+		"fmt.Print":                        true,
+		"fmt.Printf":                       true,
+		"fmt.Println":                      true,
+		"fmt.Fprint(*bytes.Buffer)":        true,
+		"fmt.Fprintf(*bytes.Buffer)":       true,
+		"fmt.Fprintln(*bytes.Buffer)":      true,
+		"fmt.Fprint(*strings.Builder)":     true,
+		"fmt.Fprintf(*strings.Builder)":    true,
+		"fmt.Fprintln(*strings.Builder)":   true,
+		"fmt.Fprint(os.Stderr)":            true,
+		"fmt.Fprintf(os.Stderr)":           true,
+		"fmt.Fprintln(os.Stderr)":          true,
+		"(*io.PipeReader).CloseWithError":  true,
+		"(*io.PipeWriter).CloseWithError":  true,
+		"math/rand.Read":                   true,
+		"(*math/rand.Rand).Read":           true,
+		"(*strings.Builder).Write":         true,
+		"(*strings.Builder).WriteByte":     true,
+		"(*strings.Builder).WriteRune":     true,
+		"(*strings.Builder).WriteString":   true,
+		"(hash.Hash).Write":                true,
+		"(*crypto/sha3.SHA3).Write":        true,
+		"(*crypto/sha3.SHAKE).Read":        true,
+		"(*crypto/sha3.SHAKE).Write":       true,
+		"(*hash/maphash.Hash).Write":       true,
+		"(*hash/maphash.Hash).WriteByte":   true,
+		"(*hash/maphash.Hash).WriteString": true,
+	}
+
+	for _, s := range symbols {
+		if !expectedSymbols[s] {
+			t.Errorf("unexpected symbol in default excludes: %s", s)
+		}
+	}
+}

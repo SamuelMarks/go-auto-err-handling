@@ -17,6 +17,13 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// errWriter simulates an io.Writer that always fails.
+type errWriter struct{}
+
+func (errWriter) Write(p []byte) (int, error) {
+	return 0, errors.New("write failure")
+}
+
 // TestFormatErrorLine verifies diagnostic formatting in relative, absolute, and verbose modes.
 func TestFormatErrorLine(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -99,6 +106,18 @@ func main() {
 	if FormatErrorLine(fset, analysis.InjectionPoint{}, false, false) != "" {
 		t.Error("expected empty string for invalid pos")
 	}
+
+	// 6. Column 0 formatting (omits column number: filename:line:\t...)
+	fsetNoCol := token.NewFileSet()
+	fNoCol := fsetNoCol.AddFile("nocol.go", -1, 10)
+	fNoCol.AddLineColumnInfo(0, "nocol.go", 1, 0)
+	ptNoCol := analysis.InjectionPoint{
+		Pos: fNoCol.Pos(0),
+	}
+	noColLine := FormatErrorLine(fsetNoCol, ptNoCol, false, false)
+	if !strings.HasPrefix(noColLine, "nocol.go:1:\t") {
+		t.Errorf("expected no-column format 'nocol.go:1:\\t', got %q", noColLine)
+	}
 }
 
 // TestFormatErrors verifies batch writing of diagnostic output.
@@ -132,6 +151,9 @@ func TestFormatErrors(t *testing.T) {
 	if !strings.Contains(buf.String(), "sample.go:") {
 		t.Errorf("expected output to contain sample.go, got %q", buf.String())
 	}
+
+	// Test failing writer
+	FormatErrors(errWriter{}, []*packages.Package{pkg}, []analysis.InjectionPoint{pt}, false, false)
 
 	// Nil / empty safety
 	FormatErrors(&buf, nil, nil, false, false)

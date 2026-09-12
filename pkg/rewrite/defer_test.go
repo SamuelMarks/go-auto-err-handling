@@ -3,6 +3,8 @@ package rewrite
 import (
 	"strings"
 	"testing"
+
+	"github.com/dave/dst"
 )
 
 // TestRewriteDefers_DST validates defer rewriting logic.
@@ -164,5 +166,70 @@ func TestRewriteDefers_NilInputs(t *testing.T) {
 	_, err := injector.RewriteDefers(nil, nil)
 	if err == nil {
 		t.Error("Expected error for nil")
+	}
+}
+
+// TestRewriteDefers_FallbackLogging tests defer rewriting in functions and closures that do not return error.
+func TestRewriteDefers_FallbackLogging(t *testing.T) {
+	src := `package main
+func Close() error { return nil }
+func RunVoid() {
+	defer Close()
+}
+func RunLitVoid() {
+	_ = func() {
+		defer Close()
+	}
+}
+`
+	injector, astFile, dstFile := setupDstEnv(t, src, false)
+	changed, err := injector.RewriteDefers(dstFile, astFile)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected fallback changes for void functions")
+	}
+
+	out := renderDstFile(t, dstFile)
+	if !strings.Contains(out, "log.Printf") {
+		t.Errorf("expected log.Printf in output, got:\n%s", out)
+	}
+	if !strings.Contains(out, "deferred error: %v") {
+		t.Errorf("expected 'deferred error: %%v' in output, got:\n%s", out)
+	}
+}
+
+// TestRewriteDstDefersFallback_Branches tests nil, nil call, and existing func literal branches.
+func TestRewriteDstDefersFallback_Branches(t *testing.T) {
+	inj := &Injector{}
+	body := &dst.BlockStmt{}
+
+	// nil defer
+	if inj.rewriteDstDefersFallback(body, []*dst.DeferStmt{nil}, &dst.File{}) {
+		t.Error("expected false for nil defer")
+	}
+
+	// nil call
+	if inj.rewriteDstDefersFallback(body, []*dst.DeferStmt{{Call: nil}}, &dst.File{}) {
+		t.Error("expected false for defer with nil call")
+	}
+
+	// func lit
+	litDefer := &dst.DeferStmt{
+		Call: &dst.CallExpr{
+			Fun: &dst.FuncLit{},
+		},
+	}
+	if inj.rewriteDstDefersFallback(body, []*dst.DeferStmt{litDefer}, &dst.File{}) {
+		t.Error("expected false for defer with func lit")
+	}
+}
+
+// TestIsErrorReturningCall_Branches tests isErrorReturningCall edge cases.
+func TestIsErrorReturningCall_Branches(t *testing.T) {
+	inj := &Injector{}
+	if inj.isErrorReturningCall(nil) {
+		t.Error("expected false for nil types info")
 	}
 }

@@ -3,9 +3,8 @@ package errcheck
 import (
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/token"
-	"go/types"
+	"io"
 	"os"
 	"regexp"
 	"runtime"
@@ -135,6 +134,8 @@ type Checker struct {
 	Tags []string
 	// Mod specifies the module download mode (e.g., "readonly", "vendor").
 	Mod string
+	// LogWriter specifies an optional destination writer for verbose progress logging.
+	LogWriter io.Writer
 }
 
 // loadPackagesFn is a package-level hook for stubbing packages.Load in tests.
@@ -207,6 +208,7 @@ func (c *Checker) CheckPackage(pkg *packages.Package) Result {
 		return Result{}
 	}
 
+	lineCache := make(map[string][]string)
 	var allErrors []UncheckedError
 	for _, pt := range points {
 		var pos token.Position
@@ -216,31 +218,11 @@ func (c *Checker) CheckPackage(pkg *packages.Package) Result {
 
 		var funcName, selName string
 		if pt.Call != nil {
-			baseFun := filter.BaseCallExpr(pt.Call.Fun)
-			if sel, ok := baseFun.(*ast.SelectorExpr); ok {
-				selName = sel.Sel.Name
-				if pkg.TypesInfo != nil {
-					if obj := pkg.TypesInfo.ObjectOf(sel.Sel); obj != nil {
-						if fn, ok := obj.(*types.Func); ok {
-							funcName = fn.FullName()
-						}
-					}
-				}
-			} else if id, ok := baseFun.(*ast.Ident); ok {
-				selName = id.Name
-				if pkg.TypesInfo != nil {
-					if obj := pkg.TypesInfo.ObjectOf(id); obj != nil {
-						if fn, ok := obj.(*types.Func); ok {
-							funcName = fn.FullName()
-						}
-					}
-				}
-			}
-		} else if pt.TypeAssert != nil {
-			selName = "(type assertion)"
+			funcName = analysisPkg.FullName(pkg.TypesInfo, pt.Call)
+			selName = analysisPkg.SelectorName(pkg.TypesInfo, pt.Call)
 		}
 
-		line := readSourceLine(pos.Filename, pos.Line)
+		line := readSourceLineWithCache(lineCache, pos.Filename, pos.Line)
 		uerr := UncheckedError{
 			Pos:          pos,
 			Line:         line,
@@ -290,6 +272,14 @@ func (c *Checker) CheckPaths(paths ...string) (Result, error) {
 		go func() {
 			defer wg.Done()
 			for p := range work {
+				if c.LogWriter != nil && p.Types != nil {
+					mu.Lock()
+					if _, pErr := fmt.Fprintf(c.LogWriter, "checking %s\n", p.Types.Path()); pErr != nil {
+						mu.Unlock()
+						return
+					}
+					mu.Unlock()
+				}
 				r := c.CheckPackage(p)
 				mu.Lock()
 				aggregate.Append(r)
@@ -307,18 +297,54 @@ func (c *Checker) CheckPaths(paths ...string) (Result, error) {
 // filename: The path to the source file.
 // lineNum: The 1-based target line number.
 //
-// Returns the trimmed line text, or empty string if unreadable or out of bounds.
+// Returns the trimmed line text, or "??" if unreadable or out of bounds.
 func readSourceLine(filename string, lineNum int) string {
+	return readSourceLineWithCache(nil, filename, lineNum)
+}
+
+// readSourceLineWithCache retrieves the trimmed text of the source line using a filename cache.
+//
+// cache: Cache map of filenames to parsed file lines.
+// filename: The path to the source file.
+// lineNum: The 1-based target line number.
+//
+// Returns the trimmed line text, or "??" if unreadable or out of bounds.
+func readSourceLineWithCache(cache map[string][]string, filename string, lineNum int) string {
 	if lineNum <= 0 || filename == "" {
-		return ""
+		return "??"
 	}
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return ""
+	var lines []string
+	if cache != nil {
+		cached, ok := cache[filename]
+		if ok {
+			lines = cached
+		} else {
+			lines = readFileLines(filename)
+			cache[filename] = lines
+		}
+	} else {
+		lines = readFileLines(filename)
 	}
-	lines := strings.Split(string(data), "\n")
-	if lineNum-1 < len(lines) {
+
+	if lineNum-1 >= 0 && lineNum-1 < len(lines) {
 		return strings.TrimSpace(lines[lineNum-1])
 	}
-	return ""
+	return "??"
+}
+
+// readFileLines reads all lines from the specified file into a string slice.
+//
+// filename: The path to the file to read.
+//
+// Returns a slice of lines, or nil if reading fails or file is empty.
+func readFileLines(filename string) []string {
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return nil
+	}
+	content := strings.TrimSuffix(string(data), "\n")
+	if len(content) == 0 {
+		return nil
+	}
+	return strings.Split(content, "\n")
 }

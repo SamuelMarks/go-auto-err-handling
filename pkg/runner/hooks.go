@@ -52,6 +52,7 @@ var (
 	restorerFprintFn = func(w io.Writer, file *dst.File) error {
 		return decorator.NewRestorer().Fprint(w, file)
 	}
-	readFileFn   = os.ReadFile
-	createFileFn = os.Create
+	newErrcheckParserFn = analysis.NewErrcheckParser
+	readFileFn          = os.ReadFile
+	createFileFn        = os.Create
 )

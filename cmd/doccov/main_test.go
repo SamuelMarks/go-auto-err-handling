@@ -89,6 +89,9 @@ func TestRun_ComputeError(t *testing.T) {
 	if stderr.Len() == 0 {
 		t.Fatalf("expected stderr output")
 	}
+	if codeErr := run([]string{"-dir", filepath.Join(t.TempDir(), "missing")}, &stdout, errWriter{}); codeErr != 1 {
+		t.Fatalf("expected code 1 with errWriter, got %d", codeErr)
+	}
 }
 
 func TestRun_UnknownFormat(t *testing.T) {
@@ -104,6 +107,9 @@ func TestRun_UnknownFormat(t *testing.T) {
 	if !strings.Contains(stderr.String(), "unknown format") {
 		t.Fatalf("expected unknown format message")
 	}
+	if codeErr := run([]string{"-dir", moduleDir, "-format", "nope"}, &stdout, errWriter{}); codeErr != 2 {
+		t.Fatalf("expected code 2 with errWriter, got %d", codeErr)
+	}
 }
 
 func TestRun_JSONEncodeError(t *testing.T) {
@@ -118,6 +124,9 @@ func TestRun_JSONEncodeError(t *testing.T) {
 	}
 	if stderr.Len() == 0 {
 		t.Fatalf("expected stderr output")
+	}
+	if codeErr := run([]string{"-dir", moduleDir, "-format", "json"}, errWriter{}, errWriter{}); codeErr != 1 {
+		t.Fatalf("expected code 1 with both errWriters, got %d", codeErr)
 	}
 }
 
@@ -135,6 +144,9 @@ func TestRun_SummaryAndPercent(t *testing.T) {
 	if !strings.Contains(summaryOut.String(), "doc coverage") {
 		t.Fatalf("expected summary output")
 	}
+	if codeErr := run([]string{"-dir", moduleDir, "-format", "summary"}, errWriter{}, &summaryErr); codeErr != 1 {
+		t.Fatalf("expected code 1 with errWriter on summary, got %d", codeErr)
+	}
 
 	var percentOut, percentErr bytes.Buffer
 	code = run([]string{"-dir", moduleDir, "-format", "percent"}, &percentOut, &percentErr)
@@ -143,6 +155,9 @@ func TestRun_SummaryAndPercent(t *testing.T) {
 	}
 	if strings.TrimSpace(percentOut.String()) != "100.0" {
 		t.Fatalf("expected 100.0, got %q", strings.TrimSpace(percentOut.String()))
+	}
+	if codeErr := run([]string{"-dir", moduleDir, "-format", "percent"}, errWriter{}, &percentErr); codeErr != 1 {
+		t.Fatalf("expected code 1 with errWriter on percent, got %d", codeErr)
 	}
 }
 
@@ -369,6 +384,24 @@ func TestPrintMissing_RelError(t *testing.T) {
 	if !strings.Contains(buf.String(), "/tmp/file.go") {
 		t.Fatalf("expected original file path on rel error")
 	}
+
+	// Test failing writers for printMissing
+	printMissing(errWriter{}, []missingDoc{{Pkg: "p", Kind: "func", Name: "Foo"}}, "")
+	w2 := &countingErrWriter{failAt: 2}
+	printMissing(w2, []missingDoc{{Pkg: "p", Kind: "func", Name: "Foo"}}, "")
+}
+
+type countingErrWriter struct {
+	count  int
+	failAt int
+}
+
+func (w *countingErrWriter) Write(p []byte) (int, error) {
+	w.count++
+	if w.count >= w.failAt {
+		return 0, errors.New("fail write")
+	}
+	return len(p), nil
 }
 
 func TestMissingLess(t *testing.T) {

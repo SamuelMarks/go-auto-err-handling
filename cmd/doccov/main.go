@@ -78,7 +78,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	stats, missing, err := computeCoverage(*dir)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		if _, pErr := fmt.Fprintln(stderr, err); pErr != nil {
+			return 1
+		}
 		return 1
 	}
 
@@ -87,18 +89,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	switch *format {
 	case "summary":
-		fmt.Fprintf(stdout, "doc coverage: %.1f%% (%d/%d)\n", stats.Percent, stats.Documented, stats.Total)
+		if _, pErr := fmt.Fprintf(stdout, "doc coverage: %.1f%% (%d/%d)\n", stats.Percent, stats.Documented, stats.Total); pErr != nil {
+			return 1
+		}
 	case "percent":
-		fmt.Fprintf(stdout, "%.1f\n", stats.Percent)
+		if _, pErr := fmt.Fprintf(stdout, "%.1f\n", stats.Percent); pErr != nil {
+			return 1
+		}
 	case "json":
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(stats); err != nil {
-			fmt.Fprintln(stderr, err)
+			if _, pErr := fmt.Fprintln(stderr, err); pErr != nil {
+				return 1
+			}
 			return 1
 		}
 	default:
-		fmt.Fprintf(stderr, "unknown format: %s\n", *format)
+		if _, pErr := fmt.Fprintf(stderr, "unknown format: %s\n", *format); pErr != nil {
+			return 2
+		}
 		return 2
 	}
 
@@ -395,7 +405,9 @@ func printMissing(stderr io.Writer, missing []missingDoc, root string) {
 		return missingLess(missing[i], missing[j])
 	})
 
-	fmt.Fprintln(stderr, "missing docs:")
+	if _, pErr := fmt.Fprintln(stderr, "missing docs:"); pErr != nil {
+		return
+	}
 	for _, item := range missing {
 		file := item.File
 		if file != "" && root != "" {
@@ -406,6 +418,8 @@ func printMissing(stderr io.Writer, missing []missingDoc, root string) {
 		if file == "" {
 			file = "<unknown>"
 		}
-		fmt.Fprintf(stderr, "- %s: %s %s (%s)\n", item.Pkg, item.Kind, item.Name, file)
+		if _, pErr := fmt.Fprintf(stderr, "- %s: %s %s (%s)\n", item.Pkg, item.Kind, item.Name, file); pErr != nil {
+			return
+		}
 	}
 }

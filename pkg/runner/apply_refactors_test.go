@@ -264,6 +264,7 @@ func TestApplyRefactors_RewriteAndPropagateErrors(t *testing.T) {
 	}
 	addErrorToSignatureFn = func(*token.FileSet, *ast.FuncDecl) (bool, error) { return true, nil }
 	patchSignatureFn = func(*types.Info, *ast.FuncDecl, *types.Package) error { return nil }
+
 	findDstNodeFn = func(*token.FileSet, *dst.File, *ast.File, ast.Node) (rewrite.DstMapResult, error) {
 		return rewrite.DstMapResult{}, nil
 	}
@@ -273,6 +274,15 @@ func TestApplyRefactors_RewriteAndPropagateErrors(t *testing.T) {
 
 	point := makePoint(pkg, file, fnObj)
 	opts := Options{EnableNonExistingErr: true, Reporter: report.New()}
+
+	// Test patchSignatureFn error branch
+	patchSignatureFn = func(*types.Info, *ast.FuncDecl, *types.Package) error {
+		return errors.New("patch boom")
+	}
+	if _, err := applyRefactors(mgr, []analysis.InjectionPoint{point}, opts, &analysis.InterfaceRegistry{}); err == nil {
+		t.Fatal("expected patch signature error")
+	}
+	patchSignatureFn = func(*types.Info, *ast.FuncDecl, *types.Package) error { return nil }
 
 	if _, err := applyRefactors(mgr, []analysis.InjectionPoint{point}, opts, &analysis.InterfaceRegistry{}); err == nil {
 		t.Fatal("expected rewrite error")

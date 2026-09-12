@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -141,6 +142,21 @@ func Run(opts Options) error {
 		opts.Reporter = report.New()
 	}
 
+	var errcheckBytes []byte
+	if opts.FromErrcheck != "" && opts.ErrcheckReader == nil {
+		data, oErr := readFileFn(opts.FromErrcheck)
+		if oErr != nil {
+			return NewFatalError(fmt.Errorf("failed to open errcheck file: %w", oErr))
+		}
+		errcheckBytes = data
+	} else if opts.ErrcheckReader != nil {
+		data, rErr := io.ReadAll(opts.ErrcheckReader)
+		if rErr != nil {
+			return NewFatalError(fmt.Errorf("failed to read errcheck input: %w", rErr))
+		}
+		errcheckBytes = data
+	}
+
 	const maxIterations = 5
 
 	for i := 0; i < maxIterations; i++ {
@@ -208,23 +224,15 @@ func Run(opts Options) error {
 
 		registry := newInterfaceRegistryFn(pkgs)
 
-		if opts.FromErrcheck != "" && opts.ErrcheckReader == nil {
-			f, oErr := os.Open(opts.FromErrcheck)
-			if oErr != nil {
-				return NewFatalError(fmt.Errorf("failed to open errcheck file: %w", oErr))
-			}
-			defer f.Close()
-			opts.ErrcheckReader = f
-		}
-
 		var points []analysis.InjectionPoint
-		if opts.ErrcheckReader != nil {
-			parser := analysis.NewErrcheckParser(pkgs)
-			pts, pErr := parser.Parse(opts.ErrcheckReader)
+		if len(errcheckBytes) > 0 {
+			parser := newErrcheckParserFn(pkgs)
+			pts, pErr := parser.Parse(bytes.NewReader(errcheckBytes))
 			if pErr != nil {
 				return NewFatalError(fmt.Errorf("parsing errcheck input failed: %w", pErr))
 			}
 			points = pts
+			errcheckBytes = nil
 		} else if opts.Blank || opts.Asserts || opts.StrictErrcheck || opts.Check {
 			points, err = detectWithOptionsFn(pkgs, analysis.DetectOptions{
 				Filter:         flt,
@@ -366,7 +374,9 @@ func (m *dstManager) PrintDiffs(w *os.File) error {
 
 		edits := myers.ComputeEdits(span.URIFromPath(path), string(orig), buf.String())
 		unified := gotextdiff.ToUnified(path, path, string(orig), edits)
-		fmt.Fprint(w, unified)
+		if _, err := fmt.Fprint(w, unified); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -379,9 +389,13 @@ func (m *dstManager) Save() error {
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		if err := restorerFprintFn(f, d); err != nil {
-			return err
+		writeErr := restorerFprintFn(f, d)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return errors.Join(writeErr, closeErr)
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 	return nil
@@ -498,7 +512,9 @@ func applyRefactors(mgr *dstManager, points []analysis.InjectionPoint, opts Opti
 				return totalChanges, err
 			}
 			if changed {
-				patchSignatureFn(p.Pkg.TypesInfo, ctx.Decl, fnObj.Pkg())
+				if err := patchSignatureFn(p.Pkg.TypesInfo, ctx.Decl, fnObj.Pkg()); err != nil {
+					return totalChanges, err
+				}
 				res, err := findDstNodeFn(mgr.fset, dstFile, p.File, ctx.Decl)
 				if err == nil {
 					if dstDecl, ok := res.Node.(*dst.FuncDecl); ok {

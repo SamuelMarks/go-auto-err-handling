@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -115,20 +116,56 @@ func init() {
 // filename: The path to the source file.
 // lineNum: The 1-based target line number.
 //
-// Returns the trimmed line text, or empty string if unreadable or out of bounds.
+// Returns the trimmed line text, or "??" if unreadable or out of bounds.
 func readSourceLine(filename string, lineNum int) string {
+	return readSourceLineWithCache(nil, filename, lineNum)
+}
+
+// readSourceLineWithCache retrieves the trimmed text of the source line using a filename cache.
+//
+// cache: Cache map of filenames to parsed file lines.
+// filename: The path to the source file.
+// lineNum: The 1-based target line number.
+//
+// Returns the trimmed line text, or "??" if unreadable or out of bounds.
+func readSourceLineWithCache(cache map[string][]string, filename string, lineNum int) string {
 	if lineNum <= 0 || filename == "" {
-		return ""
+		return "??"
 	}
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return ""
+	var lines []string
+	if cache != nil {
+		cached, ok := cache[filename]
+		if ok {
+			lines = cached
+		} else {
+			lines = readFileLines(filename)
+			cache[filename] = lines
+		}
+	} else {
+		lines = readFileLines(filename)
 	}
-	lines := strings.Split(string(data), "\n")
-	if lineNum-1 < len(lines) {
+
+	if lineNum-1 >= 0 && lineNum-1 < len(lines) {
 		return strings.TrimSpace(lines[lineNum-1])
 	}
-	return ""
+	return "??"
+}
+
+// readFileLines reads all lines from the specified file into a string slice.
+//
+// filename: The path to the file to read.
+//
+// Returns a slice of lines, or nil if reading fails or file is empty.
+func readFileLines(filename string) []string {
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return nil
+	}
+	content := strings.TrimSuffix(string(data), "\n")
+	if len(content) == 0 {
+		return nil
+	}
+	return strings.Split(content, "\n")
 }
 
 // runAnalyzer executes the errcheck static analysis pass.
@@ -172,32 +209,17 @@ func runAnalyzer(pass *analysis.Pass) (any, error) {
 		return nil, err
 	}
 
+	lineCache := make(map[string][]string)
 	var allErrors []UncheckedError
 	for _, pt := range points {
 		pos := pass.Fset.Position(pt.Pos)
 		var funcName, selName string
 		if pt.Call != nil {
-			fun := filter.BaseCallExpr(pt.Call.Fun)
-			if sel, ok := fun.(*ast.SelectorExpr); ok {
-				selName = sel.Sel.Name
-				if obj := pass.TypesInfo.ObjectOf(sel.Sel); obj != nil {
-					if fn, ok := obj.(*types.Func); ok {
-						funcName = fn.FullName()
-					}
-				}
-			} else if id, ok := fun.(*ast.Ident); ok {
-				selName = id.Name
-				if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
-					if fn, ok := obj.(*types.Func); ok {
-						funcName = fn.FullName()
-					}
-				}
-			}
-		} else if pt.TypeAssert != nil {
-			selName = "(type assertion)"
+			funcName = FullName(pass.TypesInfo, pt.Call)
+			selName = SelectorName(pass.TypesInfo, pt.Call)
 		}
 
-		line := readSourceLine(pos.Filename, pos.Line)
+		line := readSourceLineWithCache(lineCache, pos.Filename, pos.Line)
 		uerr := UncheckedError{
 			Pos:          pos,
 			Line:         line,
@@ -213,4 +235,80 @@ func runAnalyzer(pass *analysis.Pass) (any, error) {
 		})
 	}
 	return Result{UncheckedErrors: allErrors}, nil
+}
+
+// selectorAndFunc extracts the selector expression and corresponding types.Func for a call, if present.
+//
+// typesInfo: Type information for the package.
+// call: The call expression to inspect.
+//
+// Returns the selector expression, the func object, and true if both are present, or nil, nil, false otherwise.
+func selectorAndFunc(typesInfo *types.Info, call *ast.CallExpr) (*ast.SelectorExpr, *types.Func, bool) {
+	if typesInfo == nil || call == nil {
+		return nil, nil, false
+	}
+	sel, ok := filter.BaseCallExpr(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, nil, false
+	}
+	obj := typesInfo.ObjectOf(sel.Sel)
+	if obj == nil {
+		return nil, nil, false
+	}
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return nil, nil, false
+	}
+	return sel, fn, true
+}
+
+// FullName returns the package / receiver-type qualified name for a called function
+// if the call is the result of a selector, or empty string otherwise.
+//
+// typesInfo: Type information for the package.
+// call: The call expression to inspect.
+//
+// Returns the fully qualified function or method name, or empty string.
+func FullName(typesInfo *types.Info, call *ast.CallExpr) string {
+	_, fn, ok := selectorAndFunc(typesInfo, call)
+	if !ok {
+		return ""
+	}
+	return fn.FullName()
+}
+
+// getSelectorName recursively reconstructs the dot-separated selector name (e.g., "fmt.Println" or "y.t.a").
+//
+// sel: The selector expression to inspect.
+//
+// Returns the formatted selector string, or empty string if not resolvable.
+func getSelectorName(sel *ast.SelectorExpr) string {
+	if sel == nil || sel.Sel == nil {
+		return ""
+	}
+	if ident, ok := sel.X.(*ast.Ident); ok {
+		return fmt.Sprintf("%s.%s", ident.Name, sel.Sel.Name)
+	}
+	if s, ok := sel.X.(*ast.SelectorExpr); ok {
+		parent := getSelectorName(s)
+		if parent == "" {
+			return ""
+		}
+		return fmt.Sprintf("%s.%s", parent, sel.Sel.Name)
+	}
+	return ""
+}
+
+// SelectorName returns the dot-separated selector name for a called function if it has a selector, or empty string otherwise.
+//
+// typesInfo: Type information for the package.
+// call: The call expression to inspect.
+//
+// Returns the selector expression name, or empty string.
+func SelectorName(typesInfo *types.Info, call *ast.CallExpr) string {
+	sel, _, ok := selectorAndFunc(typesInfo, call)
+	if !ok {
+		return ""
+	}
+	return getSelectorName(sel)
 }

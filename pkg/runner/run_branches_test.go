@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -332,5 +333,48 @@ func TestRun_ApplyRefactorsHookErrors(t *testing.T) {
 	}
 	if err := Run(Options{EnableNonExistingErr: true}); err == nil {
 		t.Error("expected log fallback error")
+	}
+}
+
+// TestRun_FromErrcheckAndReader_Errors tests error branches in reading and parsing errcheck input.
+func TestRun_FromErrcheckAndReader_Errors(t *testing.T) {
+	hooks := saveRunnerHooks()
+	defer hooks.restore()
+
+	// 1. ErrcheckReader read error
+	err := Run(Options{
+		ErrcheckReader: &failReader{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "failed to read errcheck input") {
+		t.Errorf("expected failed to read errcheck input error, got %v", err)
+	}
+
+	// 2. FromErrcheck open error
+	err = Run(Options{
+		FromErrcheck: "nonexistent_file_that_fails.txt",
+	})
+	if err == nil || !strings.Contains(err.Error(), "failed to open errcheck file") {
+		t.Errorf("expected failed to open errcheck file error, got %v", err)
+	}
+
+	// 3. parser.Parse token too long error
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, "main.go", "package main\nfunc main() {}\n", 0)
+	loadPackagesFn = func([]string, string, bool) ([]*packages.Package, error) {
+		return []*packages.Package{{
+			ID:        "main",
+			Fset:      fset,
+			Syntax:    []*ast.File{f},
+			Types:     types.NewPackage("main", "main"),
+			TypesInfo: &types.Info{},
+		}}, nil
+	}
+
+	tooLong := bytes.Repeat([]byte("a"), 70000)
+	err = Run(Options{
+		ErrcheckReader: bytes.NewReader(tooLong),
+	})
+	if err == nil || !strings.Contains(err.Error(), "parsing errcheck input failed") {
+		t.Errorf("expected parsing errcheck input failed error, got %v", err)
 	}
 }

@@ -527,6 +527,13 @@ func HandleTestError(pkg *packages.Package, dstFile *dst.File, call *ast.CallExp
 		dstCall = c
 	}
 
+	var callType types.Type
+	if pkg != nil && pkg.TypesInfo != nil && call != nil {
+		if tv, ok := pkg.TypesInfo.Types[call]; ok {
+			callType = tv.Type
+		}
+	}
+
 	ctx := rewriteContext{
 		dstFile:    dstFile,
 		stmt:       dstStmt,
@@ -536,6 +543,7 @@ func HandleTestError(pkg *packages.Package, dstFile *dst.File, call *ast.CallExp
 		testParam:  testParamName,
 		scope:      getScope(pkg, stmt),
 		pos:        stmt.Pos(),
+		callType:   callType,
 	}
 
 	return refactorCallSiteDST(ctx)
@@ -555,6 +563,7 @@ type rewriteContext struct {
 	targetSig      *types.Signature
 	scope          *types.Scope
 	pos            token.Pos
+	callType       types.Type
 }
 
 // enclosing returns the enclosing signature from the rewrite context.
@@ -681,6 +690,12 @@ func refactorGoStmt(ctx rewriteContext, gs *dst.GoStmt) error {
 //
 // Returns any error encountered during rewriting.
 func refactorDeferStmt(ctx rewriteContext, ds *dst.DeferStmt) error {
+	if ds == nil || ds.Call == nil {
+		return nil
+	}
+	if _, isLit := ds.Call.Fun.(*dst.FuncLit); isLit {
+		return nil
+	}
 	call := dst.Clone(ds.Call).(*dst.CallExpr)
 	parentCanReturnErr := canReturnError(ctx.enclosing())
 	var body *dst.BlockStmt
@@ -922,6 +937,42 @@ func refactorTypeSwitchStmt(ctx rewriteContext, s *dst.TypeSwitchStmt) error {
 	return nil
 }
 
+// determineTupleLen computes the number of return values for a call.
+//
+// callType: The type of the call expression.
+// targetSig: The signature of the target function if available.
+//
+// Returns the number of result values.
+func determineTupleLen(callType types.Type, targetSig *types.Signature) int {
+	if tuple, ok := callType.(*types.Tuple); ok {
+		return tuple.Len()
+	}
+	if targetSig != nil && targetSig.Results() != nil {
+		return targetSig.Results().Len()
+	}
+	return 1
+}
+
+// extractErrorTypeFromCall retrieves the error return type from the call's type or target signature.
+//
+// callType: The type of the call expression.
+// targetSig: The signature of the target function if available.
+//
+// Returns the error return type, or nil if none found.
+func extractErrorTypeFromCall(callType types.Type, targetSig *types.Signature) types.Type {
+	if tuple, ok := callType.(*types.Tuple); ok && tuple.Len() > 0 {
+		return tuple.At(tuple.Len() - 1).Type()
+	}
+	if callType != nil {
+		return callType
+	}
+	if targetSig != nil && targetSig.Results() != nil && targetSig.Results().Len() > 0 {
+		res := targetSig.Results()
+		return res.At(res.Len() - 1).Type()
+	}
+	return nil
+}
+
 // liftCallAndCheck creates assignment and error-checking statements for a call lifted out of an expression.
 //
 // ctx: The statement rewrite context.
@@ -934,19 +985,21 @@ func liftCallAndCheck(ctx rewriteContext, call dst.Expr, useExistingVars bool) [
 	astgen.ClearDecorations(callClone)
 
 	errName := "err"
-	valName := "val"
 	if ctx.scope != nil {
 		errName = analysis.GenerateUniqueName(ctx.scope, "err")
-		valName = analysis.GenerateUniqueName(ctx.scope, "val")
 	}
 
-	isTuple := false
-	if ctx.targetSig != nil && ctx.targetSig.Results().Len() > 1 {
-		isTuple = true
-	}
+	tupleLen := determineTupleLen(ctx.callType, ctx.targetSig)
 
 	var lhs []dst.Expr
-	if isTuple {
+	for k := 0; k < tupleLen-1; k++ {
+		valName := "val"
+		if tupleLen > 2 {
+			valName = fmt.Sprintf("val%d", k+1)
+		}
+		if ctx.scope != nil {
+			valName = analysis.GenerateUniqueName(ctx.scope, valName)
+		}
 		lhs = append(lhs, dst.NewIdent(valName))
 	}
 	lhs = append(lhs, dst.NewIdent(errName))
@@ -957,28 +1010,37 @@ func liftCallAndCheck(ctx rewriteContext, call dst.Expr, useExistingVars bool) [
 		Rhs: []dst.Expr{callClone},
 	}
 
+	zeroCtx := astgen.ZeroCtx{
+		IsNameSafe: func(name string, expected types.Object) bool {
+			if ctx.scope == nil {
+				return true
+			}
+			_, obj := ctx.scope.LookupParent(name, ctx.pos)
+			if obj == nil {
+				return true
+			}
+			return obj == expected
+		},
+	}
+
+	var zeroY dst.Expr = dst.NewIdent("nil")
+	errType := extractErrorTypeFromCall(ctx.callType, ctx.targetSig)
+	if errType != nil {
+		if zy, err := astgen.ZeroExprDST(errType, zeroCtx); err == nil && zy != nil {
+			zeroY = zy
+		}
+	}
+
 	cond := &dst.BinaryExpr{
 		X:  dst.NewIdent(errName),
 		Op: token.NEQ,
-		Y:  dst.NewIdent("nil"),
+		Y:  zeroY,
 	}
 
 	var body *dst.BlockStmt
 	if ctx.isTerminal {
 		body = generateDstTerminalBody(ctx.strategy, ctx.testParam, ctx.dstFile)
 	} else {
-		zeroCtx := astgen.ZeroCtx{
-			IsNameSafe: func(name string, expected types.Object) bool {
-				if ctx.scope == nil {
-					return true
-				}
-				_, obj := ctx.scope.LookupParent(name, ctx.pos)
-				if obj == nil {
-					return true
-				}
-				return obj == expected
-			},
-		}
 		body = generateDstReturnBody(ctx.enclosingSig, zeroCtx, ctx.dstFile)
 	}
 
@@ -1038,28 +1100,37 @@ func insertAfterInParent(parent, target, toInsert dst.Node) {
 //
 // Returns the initialized if statement.
 func generateBasicCheck(ctx rewriteContext) *dst.IfStmt {
+	zeroCtx := astgen.ZeroCtx{
+		IsNameSafe: func(name string, expected types.Object) bool {
+			if ctx.scope == nil {
+				return true
+			}
+			_, obj := ctx.scope.LookupParent(name, ctx.pos)
+			if obj == nil {
+				return true
+			}
+			return obj == expected
+		},
+	}
+
+	var zeroY dst.Expr = dst.NewIdent("nil")
+	errType := extractErrorTypeFromCall(ctx.callType, ctx.targetSig)
+	if errType != nil {
+		if zy, err := astgen.ZeroExprDST(errType, zeroCtx); err == nil && zy != nil {
+			zeroY = zy
+		}
+	}
+
 	cond := &dst.BinaryExpr{
 		X:  dst.NewIdent("err"),
 		Op: token.NEQ,
-		Y:  dst.NewIdent("nil"),
+		Y:  zeroY,
 	}
 
 	var body *dst.BlockStmt
 	if ctx.isTerminal {
 		body = generateDstTerminalBody(ctx.strategy, ctx.testParam, ctx.dstFile)
 	} else {
-		zeroCtx := astgen.ZeroCtx{
-			IsNameSafe: func(name string, expected types.Object) bool {
-				if ctx.scope == nil {
-					return true
-				}
-				_, obj := ctx.scope.LookupParent(name, ctx.pos)
-				if obj == nil {
-					return true
-				}
-				return obj == expected
-			},
-		}
 		body = generateDstReturnBody(ctx.enclosingSig, zeroCtx, ctx.dstFile)
 	}
 
@@ -1073,8 +1144,16 @@ func generateBasicCheck(ctx rewriteContext) *dst.IfStmt {
 //
 // Returns the initialized if statement with assignment init.
 func generateCheckBlock(callExpr dst.Expr, ctx rewriteContext) *dst.IfStmt {
+	tupleLen := determineTupleLen(ctx.callType, ctx.targetSig)
+
+	var lhs []dst.Expr
+	for k := 0; k < tupleLen-1; k++ {
+		lhs = append(lhs, dst.NewIdent("_"))
+	}
+	lhs = append(lhs, dst.NewIdent("err"))
+
 	assign := &dst.AssignStmt{
-		Lhs: []dst.Expr{dst.NewIdent("err")},
+		Lhs: lhs,
 		Tok: token.DEFINE,
 		Rhs: []dst.Expr{dst.Clone(callExpr).(dst.Expr)},
 	}

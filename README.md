@@ -1,7 +1,7 @@
 go-auto-err-handling
 ====================
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](https://opensource.org/license/apache-2-0)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![go test](https://github.com/SamuelMarks/go-auto-err-handling/actions/workflows/ci.yml/badge.svg)](https://github.com/SamuelMarks/go-auto-err-handling/actions/workflows/ci.yml)
 [![Test Coverage](https://img.shields.io/badge/test%20coverage-100.0%25-brightgreen)](https://github.com/SamuelMarks/go-auto-err-handling/actions/workflows/ci.yml)
 [![Doc Coverage](https://img.shields.io/badge/doc%20coverage-100.0%25-brightgreen)](https://github.com/SamuelMarks/go-auto-err-handling/actions/workflows/ci.yml)
@@ -113,9 +113,17 @@ graph TD
 
 ## 📦 Installation
 
-**Prerequisites**: Go 1.22 or higher.
+**Prerequisites**: Go 1.26 or higher.
 
-> **Note**: While upstream PR [#86](https://github.com/dave/dst/pull/86) on `dave/dst` is pending, this module uses a `replace` directive in `go.mod` to target the fork containing the required fixes. Because the Go toolchain disallows `go install <pkg>@version` on modules declaring `replace` directives, install from a local clone where `replace` directives are respected:
+Install directly via `go install`:
+
+```bash
+go install github.com/SamuelMarks/go-auto-err-handling/cmd/go-auto-err-handling@latest
+```
+
+This installs the canonical `go-auto-err-handling` binary directly into your `$GOBIN` (or `$GOPATH/bin`).
+
+Alternatively, install from source by cloning the repository:
 
 ```bash
 git clone https://github.com/SamuelMarks/go-auto-err-handling.git
@@ -123,9 +131,7 @@ cd go-auto-err-handling
 go install ./cmd/go-auto-err-handling
 ```
 
-This installs the canonical `go-auto-err-handling` binary directly into your `$GOBIN` (or `$GOPATH/bin`). Alternatively, running `go install .` from the repository root also installs `go-auto-err-handling`.
-
-Once [dave/dst#86](https://github.com/dave/dst/pull/86) is merged upstream and the `replace` directive is removed, direct installation via `go install github.com/SamuelMarks/go-auto-err-handling/cmd/go-auto-err-handling@latest` will be supported.
+Running `go install .` from the repository root also installs `go-auto-err-handling`.
 
 ## 🛠 Usage
 
@@ -220,6 +226,19 @@ Matching `errcheck`, the following standard library signatures are excluded by d
 * `pkg/rewrite`: AST/DST rewriting logic (injecting `if` blocks, rewriting `defer`/`go`, and converting type assertions/panics).
 * `pkg/runner`: Main execution loop, stabilization, and formatting.
 
-## 📄 License
+---
 
-Licensed under the [Apache 2.0 License](LICENSE-APACHE).
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.

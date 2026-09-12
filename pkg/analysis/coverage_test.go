@@ -174,7 +174,7 @@ func run() { _ = fail() }`
 	pkg, file, info, fset := loadTypes(t, src)
 	pos := findCall(t, file, "fail").Pos()
 	ctx := fileContext{pkg: &packages.Package{Fset: fset, TypesInfo: info, Types: pkg}, file: file}
-	point, ok := resolveNodeContext(ctx, pos)
+	point, ok := resolveNodeContext(ctx, pos, 1, fset.File(file.Pos()))
 	if !ok || point.Call == nil || point.Stmt == nil {
 		t.Fatal("expected to resolve call context")
 	}
@@ -189,7 +189,7 @@ func TestResolveNodeContext_NoCall(t *testing.T) {
 func run() { var x int; _ = x }`
 	pkg, file, info, fset := loadTypes(t, src)
 	ctx := fileContext{pkg: &packages.Package{Fset: fset, TypesInfo: info, Types: pkg}, file: file}
-	point, ok := resolveNodeContext(ctx, file.Pos())
+	point, ok := resolveNodeContext(ctx, file.Pos(), 1, fset.File(file.Pos()))
 	if ok || point.Call != nil {
 		t.Fatal("expected no call context")
 	}

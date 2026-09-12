@@ -36,3 +36,12 @@ func BenchmarkChecker_CheckPackage(b *testing.B) {
 		BenchmarkSink = c.CheckPackage(pkg)
 	}
 }
+
+// BenchmarkReadSourceLineWithCache benchmarks repeated line retrieval with and without line caching.
+func BenchmarkReadSourceLineWithCache(b *testing.B) {
+	cache := make(map[string][]string)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = readSourceLineWithCache(cache, "benchmark_test.go", 10)
+	}
+}

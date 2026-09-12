@@ -916,11 +916,24 @@ func (i *Injector) generateRewriteDST(point analysis.InjectionPoint, dstStmt dst
 		}
 	}
 
+	var zeroY dst.Expr = dst.NewIdent("nil")
+	if i.Pkg != nil && i.Pkg.TypesInfo != nil && point.Call != nil {
+		if tv, ok := i.Pkg.TypesInfo.Types[point.Call]; ok {
+			errType := tv.Type
+			if tuple, ok := tv.Type.(*types.Tuple); ok && tuple.Len() > 0 {
+				errType = tuple.At(tuple.Len() - 1).Type()
+			}
+			if zy, err := astgen.ZeroExprDST(errType, astgen.ZeroCtx{}); err == nil && zy != nil {
+				zeroY = zy
+			}
+		}
+	}
+
 	checkStmt := &dst.IfStmt{
 		Cond: &dst.BinaryExpr{
 			X:  dst.NewIdent(errName),
 			Op: token.NEQ,
-			Y:  dst.NewIdent("nil"),
+			Y:  zeroY,
 		},
 		Body: handlerBlock,
 	}
@@ -970,11 +983,24 @@ func (i *Injector) generateGoRewriteDST(point analysis.InjectionPoint, goStmt *d
 
 	handlerBlock := i.generateTerminalHandlerDST(errName, dstFile)
 
+	var zeroY dst.Expr = dst.NewIdent("nil")
+	if i.Pkg != nil && i.Pkg.TypesInfo != nil && point.Call != nil {
+		if tv, ok := i.Pkg.TypesInfo.Types[point.Call]; ok {
+			errType := tv.Type
+			if tuple, ok := tv.Type.(*types.Tuple); ok && tuple.Len() > 0 {
+				errType = tuple.At(tuple.Len() - 1).Type()
+			}
+			if zy, err := astgen.ZeroExprDST(errType, astgen.ZeroCtx{}); err == nil && zy != nil {
+				zeroY = zy
+			}
+		}
+	}
+
 	checkStmt := &dst.IfStmt{
 		Cond: &dst.BinaryExpr{
 			X:  dst.NewIdent(errName),
 			Op: token.NEQ,
-			Y:  dst.NewIdent("nil"),
+			Y:  zeroY,
 		},
 		Body: handlerBlock,
 	}
@@ -1023,6 +1049,34 @@ func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, d
 		if len(clone.Lhs) == 1 {
 			clone.Lhs = append(clone.Lhs, dst.NewIdent(okName))
 			assignStmt = clone
+		} else if len(clone.Lhs) == len(clone.Rhs) && len(clone.Lhs) > 1 {
+			targetIdx := 0
+			for idx, rhs := range clone.Rhs {
+				if rhs == dstTA || isTargetAssert(rhs, dstTA) {
+					targetIdx = idx
+					break
+				}
+			}
+			assignStmt = &dst.AssignStmt{
+				Lhs: []dst.Expr{clone.Lhs[targetIdx], dst.NewIdent(okName)},
+				Tok: clone.Tok,
+				Rhs: []dst.Expr{clone.Rhs[targetIdx]},
+			}
+			var remLhs []dst.Expr
+			var remRhs []dst.Expr
+			for idx := range clone.Lhs {
+				if idx != targetIdx {
+					remLhs = append(remLhs, clone.Lhs[idx])
+					remRhs = append(remRhs, clone.Rhs[idx])
+				}
+			}
+			if len(remLhs) > 0 {
+				trailingStmt = &dst.AssignStmt{
+					Lhs: remLhs,
+					Tok: clone.Tok,
+					Rhs: remRhs,
+				}
+			}
 		} else if len(clone.Lhs) >= 2 {
 			clone.Lhs[1] = dst.NewIdent(okName)
 			assignStmt = clone
@@ -1054,6 +1108,36 @@ func (i *Injector) generateTypeAssertRewriteDST(point analysis.InjectionPoint, d
 				replaceDSTExpr(trailingClone, dstTA, dst.NewIdent(valName))
 				trailingStmt = trailingClone
 			}
+		}
+	case *dst.IfStmt:
+		if dstTA != nil {
+			taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
+			astgen.ClearDecorations(taClone)
+			valName := analysis.GenerateUniqueName(scope, "val")
+			assignStmt = &dst.AssignStmt{
+				Lhs: []dst.Expr{dst.NewIdent(valName), dst.NewIdent(okName)},
+				Tok: token.DEFINE,
+				Rhs: []dst.Expr{taClone},
+			}
+			ifClone := dst.Clone(s).(*dst.IfStmt)
+			astgen.ClearDecorations(ifClone)
+			replaceDSTExpr(ifClone, dstTA, dst.NewIdent(valName))
+			trailingStmt = ifClone
+		}
+	case *dst.SwitchStmt:
+		if dstTA != nil {
+			taClone := dst.Clone(dstTA).(*dst.TypeAssertExpr)
+			astgen.ClearDecorations(taClone)
+			valName := analysis.GenerateUniqueName(scope, "val")
+			assignStmt = &dst.AssignStmt{
+				Lhs: []dst.Expr{dst.NewIdent(valName), dst.NewIdent(okName)},
+				Tok: token.DEFINE,
+				Rhs: []dst.Expr{taClone},
+			}
+			switchClone := dst.Clone(s).(*dst.SwitchStmt)
+			astgen.ClearDecorations(switchClone)
+			replaceDSTExpr(switchClone, dstTA, dst.NewIdent(valName))
+			trailingStmt = switchClone
 		}
 	case *dst.ReturnStmt:
 		if dstTA != nil {
@@ -1183,6 +1267,31 @@ func replaceDSTExpr(root dst.Node, target dst.Expr, replacement dst.Expr) {
 			for i, res := range node.Results {
 				if res == target || isTargetAssert(res, target) {
 					node.Results[i] = replacement
+					return false
+				}
+			}
+		case *dst.IfStmt:
+			if node.Cond == target || isTargetAssert(node.Cond, target) {
+				node.Cond = replacement
+				return false
+			}
+		case *dst.BinaryExpr:
+			if node.X == target || isTargetAssert(node.X, target) {
+				node.X = replacement
+			}
+			if node.Y == target || isTargetAssert(node.Y, target) {
+				node.Y = replacement
+			}
+			return true
+		case *dst.SwitchStmt:
+			if node.Tag == target || isTargetAssert(node.Tag, target) {
+				node.Tag = replacement
+				return false
+			}
+		case *dst.AssignStmt:
+			for i, rhs := range node.Rhs {
+				if rhs == target || isTargetAssert(rhs, target) {
+					node.Rhs[i] = replacement
 					return false
 				}
 			}

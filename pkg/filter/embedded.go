@@ -49,7 +49,7 @@ func walkThroughEmbeddedInterfaces(sel *types.Selection) ([]types.Type, bool) {
 		}
 	}
 
-	interfaceT, ok := maybeUnname(currentT).(*types.Interface)
+	interfaceT, ok := maybeUnname(maybeUnalias(currentT)).(*types.Interface)
 	if !ok {
 		return nil, false
 	}

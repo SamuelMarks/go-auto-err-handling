@@ -64,9 +64,6 @@ func Run(args []string, stdout io.Writer, version string) error {
 	}
 
 	check := cfg.Check
-	if cfg.StrictErrcheck {
-		check = true
-	}
 
 	var errcheckReader io.Reader
 	fromErrcheck := cfg.FromErrcheck

@@ -1,6 +1,7 @@
 package errcheck
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -199,21 +200,21 @@ func main() {
 	foundFail := false
 	foundSelector := false
 	for _, e := range res.UncheckedErrors {
-		if e.SelectorName == "fail" {
+		if strings.Contains(e.Line, "fail()") && e.SelectorName == "" {
 			foundFail = true
 		}
-		if e.SelectorName == "Do" {
+		if e.SelectorName == "s.Do" {
 			foundSelector = true
 		}
-		if e.SelectorName == "IgnoredFunc" {
+		if strings.Contains(e.Line, "IgnoredFunc") {
 			t.Error("IgnoredFunc should have been excluded")
 		}
 	}
 	if !foundFail {
-		t.Error("expected fail() to be reported")
+		t.Error("expected fail() to be reported with empty SelectorName")
 	}
 	if !foundSelector {
-		t.Error("expected s.Do() selector call to be reported")
+		t.Error("expected s.Do selector call to be reported with SelectorName s.Do")
 	}
 
 	// Test detectWithOptions error
@@ -256,12 +257,14 @@ func TestChecker_CheckPaths(t *testing.T) {
 		t.Error("expected error on package with Errors")
 	}
 
-	// 3. Successful multi-package run with single CPU hook
+	// 3. Successful multi-package run with single CPU hook and LogWriter
 	numCPUFn = func() int { return 0 } // tests numWorkers < 1 branch
+	var logBuf bytes.Buffer
+	c.LogWriter = &logBuf
 	loadPackagesFn = func(cfg *packages.Config, paths ...string) ([]*packages.Package, error) {
 		return []*packages.Package{
-			{ID: "p1", Name: "p1", PkgPath: "p1"},
-			{ID: "p2", Name: "p2", PkgPath: "p2"},
+			{ID: "p1", Name: "p1", PkgPath: "p1", Types: types.NewPackage("p1", "p1")},
+			{ID: "p2", Name: "p2", PkgPath: "p2", Types: types.NewPackage("p2", "p2")},
 		}, nil
 	}
 	res, err := c.CheckPaths("p1", "p2")
@@ -271,18 +274,38 @@ func TestChecker_CheckPaths(t *testing.T) {
 	if len(res.UncheckedErrors) != 0 {
 		t.Errorf("expected 0 errors for empty packages, got: %d", len(res.UncheckedErrors))
 	}
+	if !strings.Contains(logBuf.String(), "checking p1\n") {
+		t.Errorf("expected LogWriter to contain checking p1, got %q", logBuf.String())
+	}
+
+	// 4. LogWriter with write failure
+	c.LogWriter = errWriter{}
+	resErr, err := c.CheckPaths("p1")
+	if err != nil {
+		t.Fatalf("CheckPaths failed: %v", err)
+	}
+	if len(resErr.UncheckedErrors) != 0 {
+		t.Errorf("expected 0 errors, got: %d", len(resErr.UncheckedErrors))
+	}
+}
+
+// errWriter simulates an io.Writer that always fails.
+type errWriter struct{}
+
+func (errWriter) Write(p []byte) (int, error) {
+	return 0, errors.New("write failure")
 }
 
 // TestReadSourceLine_Coverage tests readSourceLine branches in errcheck package.
 func TestReadSourceLine_Coverage(t *testing.T) {
-	if readSourceLine("", 1) != "" {
-		t.Error("expected empty string for empty filename")
+	if got := readSourceLine("", 1); got != "??" {
+		t.Errorf("expected '??' for empty filename, got %q", got)
 	}
-	if readSourceLine("missing.txt", 1) != "" {
-		t.Error("expected empty string for missing file")
+	if got := readSourceLine("missing.txt", 1); got != "??" {
+		t.Errorf("expected '??' for missing file, got %q", got)
 	}
-	if readSourceLine("a.txt", 0) != "" {
-		t.Error("expected empty string for line <= 0")
+	if got := readSourceLine("a.txt", 0); got != "??" {
+		t.Errorf("expected '??' for line <= 0, got %q", got)
 	}
 
 	tmpDir := t.TempDir()
@@ -293,8 +316,40 @@ func TestReadSourceLine_Coverage(t *testing.T) {
 	if got := readSourceLine(f, 1); got != "first" {
 		t.Errorf("expected first, got %q", got)
 	}
-	if got := readSourceLine(f, 10); got != "" {
-		t.Errorf("expected empty string for out-of-range line, got %q", got)
+	if got := readSourceLine(f, 10); got != "??" {
+		t.Errorf("expected '??' for out-of-range line, got %q", got)
+	}
+
+	// Cache hit branch
+	cache := map[string][]string{
+		"cached.txt": {"line1", "line2"},
+	}
+	if got := readSourceLineWithCache(cache, "cached.txt", 2); got != "line2" {
+		t.Errorf("expected line2 from cache, got %q", got)
+	}
+
+	// Cache population branch
+	if got := readSourceLineWithCache(cache, f, 2); got != "second" {
+		t.Errorf("expected second from readSourceLineWithCache, got %q", got)
+	}
+	if _, ok := cache[f]; !ok {
+		t.Errorf("expected file %q to be cached", f)
+	}
+
+	// readFileLines tests
+	if got := readFileLines("nonexistent.txt"); got != nil {
+		t.Errorf("expected nil for nonexistent file, got %v", got)
+	}
+	emptyFile := filepath.Join(tmpDir, "empty.txt")
+	if err := os.WriteFile(emptyFile, []byte(""), 0644); err != nil {
+		t.Fatalf("failed to write empty.txt: %v", err)
+	}
+	if got := readFileLines(emptyFile); got != nil {
+		t.Errorf("expected nil for empty file, got %v", got)
+	}
+	lines := readFileLines(f)
+	if len(lines) != 2 || lines[0] != "first" || lines[1] != "second" {
+		t.Errorf("unexpected readFileLines result: %v", lines)
 	}
 }
 

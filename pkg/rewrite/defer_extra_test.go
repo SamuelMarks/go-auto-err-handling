@@ -78,6 +78,16 @@ func Target() error { defer func() {}(); return nil }`
 	})
 
 	inj.rewriteDefersInDST(dstBlock, []*ast.DeferStmt{astDefer}, astFile, dstFile, "err")
+
+	// Test nil and FuncLit branches in rewriteDstDefersList
+	defersWithLit := []*dst.DeferStmt{
+		nil,
+		{Call: nil},
+		{Call: &dst.CallExpr{Fun: &dst.FuncLit{}}},
+	}
+	if inj.rewriteDstDefersList(dstBlock, defersWithLit, dstFile, "err") {
+		t.Error("expected false for nil or func lit defers")
+	}
 }
 
 func TestRewriteDefers_Helpers(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/analysistest"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -219,14 +220,14 @@ func TestAnalyzer_SelectorAndTypeAssert(t *testing.T) {
 	if len(result.UncheckedErrors) != 3 {
 		t.Fatalf("expected 3 errors, got %d", len(result.UncheckedErrors))
 	}
-	if result.UncheckedErrors[0].SelectorName != "Method" || result.UncheckedErrors[0].FuncName != "example.com/p.Method" {
-		t.Errorf("expected Method / example.com/p.Method, got %q / %q", result.UncheckedErrors[0].SelectorName, result.UncheckedErrors[0].FuncName)
+	if result.UncheckedErrors[0].SelectorName != "pkg.Method" || result.UncheckedErrors[0].FuncName != "example.com/p.Method" {
+		t.Errorf("expected pkg.Method / example.com/p.Method, got %q / %q", result.UncheckedErrors[0].SelectorName, result.UncheckedErrors[0].FuncName)
 	}
-	if result.UncheckedErrors[1].FuncName != "example.com/p.fail" {
-		t.Errorf("expected example.com/p.fail, got %q", result.UncheckedErrors[1].FuncName)
+	if result.UncheckedErrors[1].FuncName != "" || result.UncheckedErrors[1].SelectorName != "" {
+		t.Errorf("expected empty func and selector name for bare call, got %q / %q", result.UncheckedErrors[1].FuncName, result.UncheckedErrors[1].SelectorName)
 	}
-	if result.UncheckedErrors[2].SelectorName != "(type assertion)" {
-		t.Errorf("expected (type assertion), got %q", result.UncheckedErrors[2].SelectorName)
+	if result.UncheckedErrors[2].SelectorName != "" || result.UncheckedErrors[2].FuncName != "" {
+		t.Errorf("expected empty func and selector name for type assertion, got %q / %q", result.UncheckedErrors[2].SelectorName, result.UncheckedErrors[2].FuncName)
 	}
 }
 
@@ -348,14 +349,14 @@ func TestResult_AppendAndUnique(t *testing.T) {
 
 // TestReadSourceLine_EdgeCases verifies edge cases in reading source lines.
 func TestReadSourceLine_EdgeCases(t *testing.T) {
-	if readSourceLine("", 1) != "" {
-		t.Error("expected empty string for empty filename")
+	if got := readSourceLine("", 1); got != "??" {
+		t.Errorf("expected '??' for empty filename, got %q", got)
 	}
-	if readSourceLine("nonexistent.go", 1) != "" {
-		t.Error("expected empty string for nonexistent file")
+	if got := readSourceLine("nonexistent.go", 1); got != "??" {
+		t.Errorf("expected '??' for nonexistent file, got %q", got)
 	}
-	if readSourceLine("sample.go", 0) != "" {
-		t.Error("expected empty string for line <= 0")
+	if got := readSourceLine("sample.go", 0); got != "??" {
+		t.Errorf("expected '??' for line <= 0, got %q", got)
 	}
 
 	tmpDir := t.TempDir()
@@ -370,7 +371,204 @@ func TestReadSourceLine_EdgeCases(t *testing.T) {
 	if got := readSourceLine(sampleFile, 2); got != "line2" {
 		t.Errorf("expected line2, got %q", got)
 	}
-	if got := readSourceLine(sampleFile, 5); got != "" {
-		t.Errorf("expected empty string for line beyond EOF, got %q", got)
+	if got := readSourceLine(sampleFile, 5); got != "??" {
+		t.Errorf("expected '??' for line beyond EOF, got %q", got)
 	}
+
+	// Cache hit branch
+	cache := map[string][]string{
+		"cached.txt": {"l1", "l2"},
+	}
+	if got := readSourceLineWithCache(cache, "cached.txt", 1); got != "l1" {
+		t.Errorf("expected l1 from cache, got %q", got)
+	}
+
+	// Cache population branch
+	if got := readSourceLineWithCache(cache, sampleFile, 1); got != "line1" {
+		t.Errorf("expected line1 from readSourceLineWithCache, got %q", got)
+	}
+	if _, ok := cache[sampleFile]; !ok {
+		t.Errorf("expected file %q to be cached", sampleFile)
+	}
+
+	// readFileLines tests
+	if got := readFileLines("nonexistent.txt"); got != nil {
+		t.Errorf("expected nil for nonexistent file, got %v", got)
+	}
+	emptyFile := filepath.Join(tmpDir, "empty.txt")
+	if err := os.WriteFile(emptyFile, []byte(""), 0644); err != nil {
+		t.Fatalf("failed to write empty.txt: %v", err)
+	}
+	if got := readFileLines(emptyFile); got != nil {
+		t.Errorf("expected nil for empty file, got %v", got)
+	}
+	lines := readFileLines(sampleFile)
+	if len(lines) != 2 || lines[0] != "line1" || lines[1] != "line2" {
+		t.Errorf("unexpected readFileLines result: %v", lines)
+	}
+}
+
+// TestFullNameAndSelectorName_Branches tests all edge cases and branches for FullName and SelectorName.
+func TestFullNameAndSelectorName_Branches(t *testing.T) {
+	// 1. Nil safety
+	if got := FullName(nil, nil); got != "" {
+		t.Errorf("expected empty string for nil typesInfo/call, got %q", got)
+	}
+	if got := SelectorName(nil, nil); got != "" {
+		t.Errorf("expected empty string for nil typesInfo/call, got %q", got)
+	}
+
+	callIdent := &ast.CallExpr{Fun: ast.NewIdent("localFn")}
+	infoEmpty := &types.Info{
+		Uses: make(map[*ast.Ident]types.Object),
+	}
+	if got := FullName(infoEmpty, callIdent); got != "" {
+		t.Errorf("expected empty string for non-selector call, got %q", got)
+	}
+	if got := SelectorName(infoEmpty, callIdent); got != "" {
+		t.Errorf("expected empty string for non-selector call, got %q", got)
+	}
+
+	// 2. Unmapped selector obj
+	callUnmapped := &ast.CallExpr{
+		Fun: &ast.SelectorExpr{
+			X:   ast.NewIdent("pkg"),
+			Sel: ast.NewIdent("Unmapped"),
+		},
+	}
+	if got := FullName(infoEmpty, callUnmapped); got != "" {
+		t.Errorf("expected empty string for unmapped selector, got %q", got)
+	}
+
+	// 3. Selector obj is not a *types.Func (e.g., *types.Var)
+	infoVar := &types.Info{
+		Uses: map[*ast.Ident]types.Object{
+			callUnmapped.Fun.(*ast.SelectorExpr).Sel: types.NewVar(token.NoPos, nil, "Unmapped", types.Typ[types.Int]),
+		},
+	}
+	if got := FullName(infoVar, callUnmapped); got != "" {
+		t.Errorf("expected empty string for non-func selector obj, got %q", got)
+	}
+
+	// 4. getSelectorName branches
+	if got := getSelectorName(nil); got != "" {
+		t.Errorf("expected empty string for nil selector, got %q", got)
+	}
+	if got := getSelectorName(&ast.SelectorExpr{}); got != "" {
+		t.Errorf("expected empty string for selector with nil Sel, got %q", got)
+	}
+
+	// Non-ident, non-selector X e.g. (T{}).Method
+	callLit := &ast.SelectorExpr{
+		X:   &ast.CompositeLit{},
+		Sel: ast.NewIdent("Method"),
+	}
+	if got := getSelectorName(callLit); got != "" {
+		t.Errorf("expected empty string for composite lit receiver, got %q", got)
+	}
+
+	// Chained selector: a.b.c
+	selChained := &ast.SelectorExpr{
+		X: &ast.SelectorExpr{
+			X:   ast.NewIdent("a"),
+			Sel: ast.NewIdent("b"),
+		},
+		Sel: ast.NewIdent("c"),
+	}
+	if got := getSelectorName(selChained); got != "a.b.c" {
+		t.Errorf("expected a.b.c, got %q", got)
+	}
+
+	// Chained selector where inner selector has non-ident/non-selector X: (T{}).b.c
+	selChainedLit := &ast.SelectorExpr{
+		X: &ast.SelectorExpr{
+			X:   &ast.CompositeLit{},
+			Sel: ast.NewIdent("b"),
+		},
+		Sel: ast.NewIdent("c"),
+	}
+	if got := getSelectorName(selChainedLit); got != "" {
+		t.Errorf("expected empty string for non-ident rooted selector, got %q", got)
+	}
+}
+
+// TestAnalysistestCompatibility runs analysistest.Run against Analyzer to verify go/analysis compatibility.
+//
+// t: The testing context.
+func TestAnalysistestCompatibility(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcA := filepath.Join(tmpDir, "src", "a")
+	if err := os.MkdirAll(srcA, 0755); err != nil {
+		t.Fatalf("failed to create src/a: %v", err)
+	}
+	aContent := `package a
+
+import "errors"
+
+func fail() error { return errors.New("fail") }
+
+func Main() {
+	fail() // want "unchecked error"
+}
+`
+	if err := os.WriteFile(filepath.Join(srcA, "a.go"), []byte(aContent), 0644); err != nil {
+		t.Fatalf("failed to write a.go: %v", err)
+	}
+
+	t.Run("default flags", func(t *testing.T) {
+		_ = analysistest.Run(t, tmpDir, Analyzer, "a")
+	})
+
+	srcBlank := filepath.Join(tmpDir, "src", "blank")
+	if err := os.MkdirAll(srcBlank, 0755); err != nil {
+		t.Fatalf("failed to create src/blank: %v", err)
+	}
+	blankContent := `package blank
+
+import "errors"
+
+func fail() error { return errors.New("fail") }
+
+func Main() {
+	_ = fail() // want "unchecked error"
+}
+`
+	if err := os.WriteFile(filepath.Join(srcBlank, "blank.go"), []byte(blankContent), 0644); err != nil {
+		t.Fatalf("failed to write blank.go: %v", err)
+	}
+
+	t.Run("check blanks", func(t *testing.T) {
+		if err := Analyzer.Flags.Set("blank", "true"); err != nil {
+			t.Fatalf("failed to set blank flag: %v", err)
+		}
+		defer func() {
+			_ = Analyzer.Flags.Set("blank", "false")
+		}()
+		_ = analysistest.Run(t, tmpDir, Analyzer, "blank")
+	})
+
+	srcAssert := filepath.Join(tmpDir, "src", "assert")
+	if err := os.MkdirAll(srcAssert, 0755); err != nil {
+		t.Fatalf("failed to create src/assert: %v", err)
+	}
+	assertContent := `package assert
+
+func Main() {
+	var i interface{} = "test"
+	_ = i.(string) // want "unchecked error"
+}
+`
+	if err := os.WriteFile(filepath.Join(srcAssert, "assert.go"), []byte(assertContent), 0644); err != nil {
+		t.Fatalf("failed to write assert.go: %v", err)
+	}
+
+	t.Run("check asserts", func(t *testing.T) {
+		if err := Analyzer.Flags.Set("assert", "true"); err != nil {
+			t.Fatalf("failed to set assert flag: %v", err)
+		}
+		defer func() {
+			_ = Analyzer.Flags.Set("assert", "false")
+		}()
+		_ = analysistest.Run(t, tmpDir, Analyzer, "assert")
+	})
 }

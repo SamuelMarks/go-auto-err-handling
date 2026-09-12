@@ -76,8 +76,8 @@ type Config struct {
 	// Asserts enables checking for ignored type assertion results.
 	Asserts bool `name:"asserts" aliases:"assert" help:"If true, check for ignored type assertion results." default:"false"`
 
-	// StrictErrcheck enforces strict errcheck parity (exact default exclusions, strict flags).
-	StrictErrcheck bool `name:"strict-errcheck" help:"Enforce strict errcheck parity (exact default exclusions, strict flags)." default:"false"`
+	// StrictErrcheck restricts detection scope to strict errcheck rules (5 statement types, type assertions, recover).
+	StrictErrcheck bool `name:"strict-errcheck" help:"Enforce strict errcheck detection scope without requiring check mode." default:"false"`
 
 	// IgnoreTests disables checking of _test.go files.
 	IgnoreTests bool `name:"ignoretests" help:"If true, checking of _test.go files is disabled." default:"false"`

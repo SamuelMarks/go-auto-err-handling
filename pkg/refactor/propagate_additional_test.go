@@ -230,6 +230,132 @@ func TestFoo(t *testing.T) { Target() }
 	}
 }
 
+// TestHandleTestError_TupleAndConcreteError tests HandleTestError with multi-return tuple and concrete error.
+func TestHandleTestError_TupleAndConcreteError(t *testing.T) {
+	src := `package main
+import "testing"
+type MyError string
+func (e MyError) Error() string { return string(e) }
+func TupleCall() (int, error) { return 0, nil }
+func ConcreteCall() MyError { return MyError("fail") }
+func ConcreteTupleCall() (int, string, MyError) { return 0, "", MyError("fail") }
+func TestTuple(t *testing.T) {
+	TupleCall()
+	ConcreteCall()
+	ConcreteTupleCall()
+}
+`
+	pkg, astFile, dstFile := setupPropagateEnv(t, src)
+	callTuple, stmtTuple := findCallStmt(t, astFile, "TupleCall")
+	if err := HandleTestError(pkg, dstFile, callTuple, stmtTuple, "t"); err != nil {
+		t.Fatalf("HandleTestError tuple failed: %v", err)
+	}
+
+	callConc, stmtConc := findCallStmt(t, astFile, "ConcreteCall")
+	if err := HandleTestError(pkg, dstFile, callConc, stmtConc, "t"); err != nil {
+		t.Fatalf("HandleTestError concrete failed: %v", err)
+	}
+
+	callConcTup, stmtConcTup := findCallStmt(t, astFile, "ConcreteTupleCall")
+	if err := HandleTestError(pkg, dstFile, callConcTup, stmtConcTup, "t"); err != nil {
+		t.Fatalf("HandleTestError concrete tuple failed: %v", err)
+	}
+
+	out := renderDST(t, dstFile)
+	if !strings.Contains(out, "_, err := TupleCall()") {
+		t.Errorf("expected '_, err := TupleCall()', got:\n%s", out)
+	}
+	if !strings.Contains(out, `if err := ConcreteCall(); err != ""`) {
+		t.Errorf("expected 'if err := ConcreteCall(); err != \"\"', got:\n%s", out)
+	}
+	if !strings.Contains(out, `_, _, err := ConcreteTupleCall()`) {
+		t.Errorf("expected '_, _, err := ConcreteTupleCall()', got:\n%s", out)
+	}
+}
+
+// TestLiftCallAndCheck_TupleAndConcrete tests liftCallAndCheck with multi-return tuples and concrete errors.
+func TestLiftCallAndCheck_TupleAndConcrete(t *testing.T) {
+	src := `package main
+type MyError string
+func (e MyError) Error() string { return string(e) }
+func ThreeReturn() (int, string, MyError) { return 0, "", MyError("fail") }
+func run() error {
+	ThreeReturn()
+	return nil
+}
+`
+	pkg, astFile, dstFile := setupPropagateEnv(t, src)
+	call, stmt := findCallStmt(t, astFile, "ThreeReturn")
+	dstStmt, _, err := mapAstToDst(astFile, dstFile, stmt)
+	if err != nil {
+		t.Fatalf("mapAstToDst failed: %v", err)
+	}
+	var callType types.Type
+	if pkg.TypesInfo != nil {
+		if tv, ok := pkg.TypesInfo.Types[call]; ok {
+			callType = tv.Type
+		}
+	}
+	ctx := rewriteContext{
+		dstFile:  dstFile,
+		stmt:     dstStmt,
+		call:     &dst.CallExpr{Fun: dst.NewIdent("ThreeReturn")},
+		callType: callType,
+		strategy: HandlerLogFatal,
+	}
+	stmts := liftCallAndCheck(ctx, ctx.call, false)
+	if len(stmts) != 2 {
+		t.Fatalf("expected 2 statements from liftCallAndCheck, got %d", len(stmts))
+	}
+	assign := stmts[0].(*dst.AssignStmt)
+	if len(assign.Lhs) != 3 {
+		t.Errorf("expected 3 LHS for 3-return tuple, got %d", len(assign.Lhs))
+	}
+}
+
+// TestDetermineTupleLenAndExtractErrorTypeFromCall tests branches for helper functions.
+func TestDetermineTupleLenAndExtractErrorTypeFromCall(t *testing.T) {
+	errType := types.Universe.Lookup("error").Type()
+	intType := types.Typ[types.Int]
+	tupleType := types.NewTuple(
+		types.NewVar(token.NoPos, nil, "", intType),
+		types.NewVar(token.NoPos, nil, "", errType),
+	)
+	sig := types.NewSignatureType(nil, nil, nil, nil, tupleType, false)
+	emptySig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+
+	// determineTupleLen
+	if got := determineTupleLen(tupleType, nil); got != 2 {
+		t.Errorf("expected 2, got %d", got)
+	}
+	if got := determineTupleLen(nil, sig); got != 2 {
+		t.Errorf("expected 2, got %d", got)
+	}
+	if got := determineTupleLen(nil, emptySig); got != 1 {
+		t.Errorf("expected 1 for empty sig, got %d", got)
+	}
+	if got := determineTupleLen(nil, nil); got != 1 {
+		t.Errorf("expected 1 for nil inputs, got %d", got)
+	}
+
+	// extractErrorTypeFromCall
+	if got := extractErrorTypeFromCall(tupleType, nil); got != errType {
+		t.Errorf("expected errType from tuple, got %v", got)
+	}
+	if got := extractErrorTypeFromCall(errType, nil); got != errType {
+		t.Errorf("expected errType from single type, got %v", got)
+	}
+	if got := extractErrorTypeFromCall(nil, sig); got != errType {
+		t.Errorf("expected errType from sig, got %v", got)
+	}
+	if got := extractErrorTypeFromCall(nil, emptySig); got != nil {
+		t.Errorf("expected nil from empty sig, got %v", got)
+	}
+	if got := extractErrorTypeFromCall(nil, nil); got != nil {
+		t.Errorf("expected nil for nil inputs, got %v", got)
+	}
+}
+
 func TestContainsNode(t *testing.T) {
 	idX := &ast.Ident{Name: "x"}
 	idY := &ast.Ident{Name: "y"}
@@ -1313,6 +1439,17 @@ func TestRefactorDeferStmt_JoinsErrors(t *testing.T) {
 	out := renderDST(t, file)
 	if !strings.Contains(out, "errors.Join") {
 		t.Errorf("expected errors.Join in defer handler, got:\n%s", out)
+	}
+
+	// Test nil ds, nil Call, and FuncLit in refactorDeferStmt
+	if err := refactorDeferStmt(ctx, nil); err != nil {
+		t.Errorf("unexpected error for nil ds: %v", err)
+	}
+	if err := refactorDeferStmt(ctx, &dst.DeferStmt{Call: nil}); err != nil {
+		t.Errorf("unexpected error for nil ds.Call: %v", err)
+	}
+	if err := refactorDeferStmt(ctx, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.FuncLit{}}}); err != nil {
+		t.Errorf("unexpected error for func lit ds: %v", err)
 	}
 }
 

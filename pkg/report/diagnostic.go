@@ -46,16 +46,21 @@ func FormatErrorLine(fset *token.FileSet, point analysis.InjectionPoint, absPath
 		}
 	}
 
+	posStr := fmt.Sprintf("%s:%d:%d", filename, pos.Line, pos.Column)
+	if pos.Column == 0 {
+		posStr = fmt.Sprintf("%s:%d", filename, pos.Line)
+	}
+
 	lineContent := strings.TrimSpace(readLineAt(pos.Filename, pos.Line))
 
 	if verbose {
 		selector := selectorName(point)
 		if selector != "" {
-			return fmt.Sprintf("%s:%d:%d:	%s	%s", filename, pos.Line, pos.Column, selector, lineContent)
+			return fmt.Sprintf("%s:\t%s\t%s", posStr, selector, lineContent)
 		}
 	}
 
-	return fmt.Sprintf("%s:%d:%d:	%s", filename, pos.Line, pos.Column, lineContent)
+	return fmt.Sprintf("%s:\t%s", posStr, lineContent)
 }
 
 // FormatErrors formats and writes all unhandled error diagnostic lines to the provided writer.
@@ -96,7 +101,9 @@ func FormatErrors(w io.Writer, pkgs []*packages.Package, points []analysis.Injec
 		}
 		line := FormatErrorLine(ptFset, pt, absPath, verbose)
 		if line != "" {
-			fmt.Fprintln(w, line)
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				return
+			}
 		}
 	}
 }

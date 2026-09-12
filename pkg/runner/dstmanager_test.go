@@ -91,6 +91,18 @@ func TestDstManagerPrintDiffsAndSaveErrors(t *testing.T) {
 		t.Fatalf("unexpected PrintDiffs error: %v", err)
 	}
 
+	closedFile, err := os.CreateTemp("", "closed-diff-*.txt")
+	if err != nil {
+		t.Fatalf("tempfile error: %v", err)
+	}
+	if err := closedFile.Close(); err != nil {
+		t.Fatalf("close error: %v", err)
+	}
+	if err := mgr.PrintDiffs(closedFile); err == nil {
+		t.Fatal("expected PrintDiffs error on closed file")
+	}
+	_ = os.Remove(closedFile.Name())
+
 	createFileFn = func(string) (*os.File, error) {
 		return nil, errors.New("create boom")
 	}
@@ -119,6 +131,20 @@ func TestDstManagerPrintDiffsAndSaveErrors(t *testing.T) {
 	if err := mgr.Save(); err != nil {
 		t.Fatalf("unexpected save error: %v", err)
 	}
+
+	// Test Save closeErr != nil by returning an already closed file
+	createFileFn = func(string) (*os.File, error) {
+		f, err := os.Create(tmp.Name())
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+		return f, nil
+	}
+	if err := mgr.Save(); err == nil {
+		t.Fatal("expected save close error for already closed file")
+	}
+
 	if err := os.Remove(tmp.Name()); err != nil {
 		t.Fatalf("failed to remove temp file: %v", err)
 	}

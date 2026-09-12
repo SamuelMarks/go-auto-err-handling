@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 
+	"github.com/SamuelMarks/go-auto-err-handling/pkg/astgen"
 	"github.com/SamuelMarks/go-auto-err-handling/pkg/refactor"
 	"github.com/dave/dst"
 	"github.com/dave/dst/dstutil"
@@ -159,6 +160,9 @@ func (i *Injector) RewriteDefers(dstFile *dst.File, astFile *ast.File) (bool, er
 
 		errName := i.getErrorReturnNameDST(dstDecl.Type)
 		if errName == "" {
+			if i.rewriteDstDefersFallback(dstDecl.Body, data.dstDefers, dstFile) {
+				applied = true
+			}
 			continue
 		}
 
@@ -188,6 +192,9 @@ func (i *Injector) RewriteDefers(dstFile *dst.File, astFile *ast.File) (bool, er
 
 		errName := i.getErrorReturnNameDST(dstLit.Type)
 		if errName == "" {
+			if i.rewriteDstDefersFallback(dstLit.Body, data.dstDefers, dstFile) {
+				applied = true
+			}
 			continue
 		}
 
@@ -226,6 +233,12 @@ func (i *Injector) rewriteDefersInDST(body *dst.BlockStmt, astDefers []*ast.Defe
 func (i *Injector) rewriteDstDefersList(body *dst.BlockStmt, dstDefers []*dst.DeferStmt, dstFile *dst.File, errName string) bool {
 	changed := false
 	for _, dstDefer := range dstDefers {
+		if dstDefer == nil || dstDefer.Call == nil {
+			continue
+		}
+		if _, isLit := dstDefer.Call.Fun.(*dst.FuncLit); isLit {
+			continue
+		}
 		newDefer := i.generateDeferRewriteDST(dstDefer.Call, errName)
 		if replaceDstStmt(body, dstDefer, newDefer) {
 			changed = true
@@ -404,9 +417,95 @@ func (i *Injector) generateDeferRewriteDST(originalCall *dst.CallExpr, errName s
 	}
 }
 
-// Reuse helper check
+// generateDeferFallbackDST creates a new defer statement wrapping the call in an if err != nil check with logging.
+//
+// originalCall: The call expression being deferred.
+//
+// Returns the newly constructed defer statement.
+func (i *Injector) generateDeferFallbackDST(originalCall *dst.CallExpr) *dst.DeferStmt {
+	callClone := dst.Clone(originalCall).(*dst.CallExpr)
+	astgen.ClearDecorations(callClone)
+
+	assign := &dst.AssignStmt{
+		Lhs: []dst.Expr{dst.NewIdent("err")},
+		Tok: token.DEFINE,
+		Rhs: []dst.Expr{callClone},
+	}
+
+	cond := &dst.BinaryExpr{
+		X:  dst.NewIdent("err"),
+		Op: token.NEQ,
+		Y:  dst.NewIdent("nil"),
+	}
+
+	logCall := &dst.CallExpr{
+		Fun: &dst.SelectorExpr{X: dst.NewIdent("log"), Sel: dst.NewIdent("Printf")},
+		Args: []dst.Expr{
+			&dst.BasicLit{Kind: token.STRING, Value: `"deferred error: %v"`},
+			dst.NewIdent("err"),
+		},
+	}
+
+	ifStmt := &dst.IfStmt{
+		Init: assign,
+		Cond: cond,
+		Body: &dst.BlockStmt{List: []dst.Stmt{&dst.ExprStmt{X: logCall}}},
+	}
+
+	funcLit := &dst.FuncLit{
+		Type: &dst.FuncType{
+			Params:  &dst.FieldList{},
+			Results: nil,
+		},
+		Body: &dst.BlockStmt{
+			List: []dst.Stmt{ifStmt},
+		},
+	}
+
+	return &dst.DeferStmt{
+		Call: &dst.CallExpr{
+			Fun: funcLit,
+		},
+	}
+}
+
+// rewriteDstDefersFallback rewrites a list of defer statements in a function body that does not return an error,
+// wrapping them in an anonymous function that executes and checks the call with logging.
+//
+// body: The function block statement.
+// dstDefers: The defer statements to rewrite.
+// dstFile: The destination DST file.
+//
+// Returns true if any statement was modified.
+func (i *Injector) rewriteDstDefersFallback(body *dst.BlockStmt, dstDefers []*dst.DeferStmt, dstFile *dst.File) bool {
+	changed := false
+	for _, dstDefer := range dstDefers {
+		if dstDefer == nil || dstDefer.Call == nil {
+			continue
+		}
+		if _, isLit := dstDefer.Call.Fun.(*dst.FuncLit); isLit {
+			continue
+		}
+		newDefer := i.generateDeferFallbackDST(dstDefer.Call)
+		if replaceDstStmt(body, dstDefer, newDefer) {
+			changed = true
+		}
+	}
+
+	if changed {
+		i.addImportDST(dstFile, "log")
+	}
+
+	return changed
+}
+
+// isErrorReturningCall determines whether a call expression returns an error type.
+//
+// call: The AST call expression to inspect.
+//
+// Returns true if the call's type implements error or is a tuple ending in error.
 func (i *Injector) isErrorReturningCall(call *ast.CallExpr) bool {
-	if i.Pkg.TypesInfo == nil {
+	if i.Pkg == nil || i.Pkg.TypesInfo == nil || call == nil {
 		return false
 	}
 	tv, ok := i.Pkg.TypesInfo.Types[call]

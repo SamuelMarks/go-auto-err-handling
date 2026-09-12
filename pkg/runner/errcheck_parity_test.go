@@ -788,3 +788,92 @@ func process(i interface{}) error {
 		t.Fatalf("expected check to pass after remediation, got: %v", err)
 	}
 }
+
+// TestErrcheckParity_StrictModeAutoFix tests automated remediation in strict errcheck mode vs superpower mode.
+func TestErrcheckParity_StrictModeAutoFix(t *testing.T) {
+	tmpDir := t.TempDir()
+	goMod := []byte("module example.com/strictfix\n\ngo 1.22\n")
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), goMod, 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+
+	src := []byte(`package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+type S struct{ F error }
+func fail() error { return errors.New("err") }
+func getTuple() (int, error) { return 1, errors.New("err") }
+
+func runAll() (*S, error) {
+	fail()
+	_, _ = getTuple()
+	go fail()
+	defer fail()
+	return &S{F: fail()}, nil
+}
+
+func main() {
+	if _, err := runAll(); err != nil {
+		fmt.Println(err)
+	}
+}
+`)
+	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), src, 0644); err != nil {
+		t.Fatalf("failed to write main.go: %v", err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if chErr := os.Chdir(origWd); chErr != nil {
+			t.Errorf("failed to restore working dir: %v", chErr)
+		}
+	}()
+
+	// 1. Run fix in StrictErrcheck mode
+	strictFixOpts := Options{
+		Paths:                []string{"."},
+		StrictErrcheck:       true,
+		Blank:                true,
+		EnablePreexistingErr: true,
+		UseDefaultExclusions: true,
+	}
+	if err := Run(strictFixOpts); err != nil {
+		if data, readErr := os.ReadFile(filepath.Join(tmpDir, "main.go")); readErr == nil {
+			t.Logf("Transformed main.go:\n%s", string(data))
+		}
+		t.Fatalf("strict fix run failed: %v", err)
+	}
+
+	// 2. In strict mode, errcheck check should now pass (0 errors)
+	strictCheckOpts := Options{
+		Paths:                []string{"."},
+		StrictErrcheck:       true,
+		Check:                true,
+		Blank:                true,
+		UseDefaultExclusions: true,
+	}
+	if err := Run(strictCheckOpts); err != nil {
+		t.Fatalf("expected strict check to pass after strict remediation, got: %v", err)
+	}
+
+	// 3. Superpower check finds the remaining composite literal return &S{F: fail()}
+	superCheckOpts := Options{
+		Paths:                []string{"."},
+		StrictErrcheck:       false,
+		Check:                true,
+		UseDefaultExclusions: true,
+	}
+	if err := Run(superCheckOpts); err == nil {
+		t.Fatal("expected superpower check to find remaining composite literal error")
+	}
+}

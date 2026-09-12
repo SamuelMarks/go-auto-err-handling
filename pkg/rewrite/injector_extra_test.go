@@ -661,6 +661,100 @@ func main() { go task() }
 	}
 }
 
+// TestGenerateRewriteDST_ConcreteError tests rewriting calls returning concrete error types.
+func TestGenerateRewriteDST_ConcreteError(t *testing.T) {
+	src := `package main
+type MyError string
+func (e MyError) Error() string { return string(e) }
+func fail() MyError { return MyError("fail") }
+func failTuple() (int, MyError) { return 0, MyError("fail") }
+func run() error {
+	fail()
+	failTuple()
+	return nil
+}
+`
+	inj, dstFile, astFile := setupInjectorTest(t, src)
+	pt := findPointCtx(t, astFile, "run", "fail")
+	resStmt, _ := FindDstNode(inj.Fset, dstFile, astFile, pt.Stmt)
+	resCall, _ := FindDstNode(inj.Fset, dstFile, astFile, pt.Call)
+
+	ctx := inj.getEnclosingContext(pt)
+	stmts, err := inj.generateRewriteDST(pt, resStmt.Node.(dst.Stmt), resCall.Node.(*dst.CallExpr), ctx.sig, ctx.decl, true, false, dstFile)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stmts) != 1 {
+		t.Fatalf("expected 1 collapsed statement, got %d", len(stmts))
+	}
+	ifStmt := stmts[0].(*dst.IfStmt)
+	binExpr := ifStmt.Cond.(*dst.BinaryExpr)
+	if lit, ok := binExpr.Y.(*dst.BasicLit); !ok || lit.Value != `""` {
+		t.Errorf("expected string zero value condition, got %v", binExpr.Y)
+	}
+
+	// Tuple concrete error
+	ptTuple := findPointCtx(t, astFile, "run", "failTuple")
+	resStmtTuple, _ := FindDstNode(inj.Fset, dstFile, astFile, ptTuple.Stmt)
+	resCallTuple, _ := FindDstNode(inj.Fset, dstFile, astFile, ptTuple.Call)
+	stmtsTuple, err := inj.generateRewriteDST(ptTuple, resStmtTuple.Node.(dst.Stmt), resCallTuple.Node.(*dst.CallExpr), ctx.sig, ctx.decl, true, false, dstFile)
+	if err != nil {
+		t.Fatalf("unexpected tuple error: %v", err)
+	}
+	ifStmtTuple := stmtsTuple[0].(*dst.IfStmt)
+	assignTuple := ifStmtTuple.Init.(*dst.AssignStmt)
+	if len(assignTuple.Lhs) != 2 {
+		t.Errorf("expected 2 LHS expressions for tuple return, got %d", len(assignTuple.Lhs))
+	}
+}
+
+// TestGenerateGoRewriteDST_ConcreteError tests rewriting goroutines calling concrete error functions.
+func TestGenerateGoRewriteDST_ConcreteError(t *testing.T) {
+	src := `package main
+type MyError string
+func (e MyError) Error() string { return string(e) }
+func fail() MyError { return MyError("fail") }
+func failTuple() (int, MyError) { return 0, MyError("fail") }
+func main() {
+	go fail()
+	go failTuple()
+}
+`
+	inj, dstFile, astFile := setupInjectorTest(t, src)
+	pt := findPointCtx(t, astFile, "main", "fail")
+	resStmt, _ := FindDstNode(inj.Fset, dstFile, astFile, pt.Stmt)
+	goStmt := resStmt.Node.(*dst.GoStmt)
+	resCall, _ := FindDstNode(inj.Fset, dstFile, astFile, pt.Call)
+
+	ptTuple := findPointCtx(t, astFile, "main", "failTuple")
+	resStmtTuple, _ := FindDstNode(inj.Fset, dstFile, astFile, ptTuple.Stmt)
+	goStmtTuple := resStmtTuple.Node.(*dst.GoStmt)
+	resCallTuple, _ := FindDstNode(inj.Fset, dstFile, astFile, ptTuple.Call)
+
+	newGo, err := inj.generateGoRewriteDST(pt, goStmt, resCall.Node.(*dst.CallExpr), dstFile)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	fnLit := newGo.Call.Fun.(*dst.FuncLit)
+	ifStmt := fnLit.Body.List[1].(*dst.IfStmt)
+	binExpr := ifStmt.Cond.(*dst.BinaryExpr)
+	if lit, ok := binExpr.Y.(*dst.BasicLit); !ok || lit.Value != `""` {
+		t.Errorf("expected string zero value in goroutine check, got %v", binExpr.Y)
+	}
+
+	// Tuple in goroutine
+	newGoTuple, err := inj.generateGoRewriteDST(ptTuple, goStmtTuple, resCallTuple.Node.(*dst.CallExpr), dstFile)
+	if err != nil {
+		t.Fatalf("unexpected error on tuple goroutine: %v", err)
+	}
+	fnLitTuple := newGoTuple.Call.Fun.(*dst.FuncLit)
+	ifStmtTuple := fnLitTuple.Body.List[1].(*dst.IfStmt)
+	binExprTuple := ifStmtTuple.Cond.(*dst.BinaryExpr)
+	if lit, ok := binExprTuple.Y.(*dst.BasicLit); !ok || lit.Value != `""` {
+		t.Errorf("expected string zero value in tuple goroutine check, got %v", binExprTuple.Y)
+	}
+}
+
 func TestTryLiftControls(t *testing.T) {
 	src := `package main
 func fail() error { return nil } 
