@@ -322,8 +322,6 @@ func (f *Filter) namesForExcludeCheck(info *types.Info, call *ast.CallExpr, sel 
 	if selection.Recv() != nil {
 		add(fmt.Sprintf("(%s).%s", selection.Recv().String(), fn.Name()))
 	}
-	add(name)
-
 	for _, t := range ts {
 		add(fmt.Sprintf("(%s).%s", t.String(), fn.Name()))
 	}

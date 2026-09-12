@@ -201,9 +201,10 @@ func runAnalyzer(pass *analysis.Pass) (any, error) {
 	flt.SetExactSymbols(exactSymbols)
 
 	points, err := detectWithOptionsFn([]*packages.Package{syntheticPkg}, DetectOptions{
-		Filter:       flt,
-		CheckBlank:   analyzerBlank,
-		CheckAsserts: analyzerAsserts,
+		Filter:         flt,
+		CheckBlank:     analyzerBlank,
+		CheckAsserts:   analyzerAsserts,
+		StrictErrcheck: true,
 	})
 	if err != nil {
 		return nil, err

@@ -492,6 +492,51 @@ func TestFullNameAndSelectorName_Branches(t *testing.T) {
 	}
 }
 
+// TestAnalyzerUpstreamTestData runs the full upstream analysistest suite against pkg/analysis/testdata.
+//
+// t: The testing context.
+func TestAnalyzerUpstreamTestData(t *testing.T) {
+	testDataDir, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatalf("failed to resolve testdata path: %v", err)
+	}
+
+	t.Run("default flags", func(t *testing.T) {
+		_ = analysistest.Run(t, testDataDir, Analyzer, "a")
+	})
+
+	t.Run("check blanks", func(t *testing.T) {
+		if err := Analyzer.Flags.Set("blank", "true"); err != nil {
+			t.Fatalf("failed to set blank flag: %v", err)
+		}
+		_ = analysistest.Run(t, testDataDir, Analyzer, "blank")
+		if err := Analyzer.Flags.Set("blank", "false"); err != nil {
+			t.Fatalf("failed to reset blank flag: %v", err)
+		}
+	})
+
+	t.Run("check asserts", func(t *testing.T) {
+		if err := Analyzer.Flags.Set("assert", "true"); err != nil {
+			t.Fatalf("failed to set assert flag: %v", err)
+		}
+		_ = analysistest.Run(t, testDataDir, Analyzer, "assert")
+		if err := Analyzer.Flags.Set("assert", "false"); err != nil {
+			t.Fatalf("failed to reset assert flag: %v", err)
+		}
+	})
+
+	t.Run("custom exclude", func(t *testing.T) {
+		excludeFile := filepath.Join(testDataDir, "custom_exclude.txt")
+		if err := Analyzer.Flags.Set("exclude", excludeFile); err != nil {
+			t.Fatalf("failed to set exclude flag: %v", err)
+		}
+		_ = analysistest.Run(t, testDataDir, Analyzer, "custom_exclude")
+		if err := Analyzer.Flags.Set("exclude", ""); err != nil {
+			t.Fatalf("failed to reset exclude flag: %v", err)
+		}
+	})
+}
+
 // TestAnalysistestCompatibility runs analysistest.Run against Analyzer to verify go/analysis compatibility.
 //
 // t: The testing context.
